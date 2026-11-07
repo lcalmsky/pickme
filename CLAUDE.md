@@ -27,6 +27,7 @@ Orca 스킬 공유 링크는 게시할 때 올린 파일을 바꿀 수 없는 �
 ```bash
 python3 -m unittest skills/pickme/test_render.py skills/pickme/test_serve.py skills/pickme/test_config.py
 bash skills/pickme/test_deliver.sh
+bash skills/pickme/test_notify.sh
 ```
 
 ## 예시 그림

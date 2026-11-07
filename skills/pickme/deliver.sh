@@ -3,12 +3,13 @@ set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 RENDER="$HERE/render.py"
+CONFIG="$HERE/config.py"
 ORCA_BIN="${ORCA_BIN:-orca}"
 PYTHON="${PYTHON:-python3}"
 PUBLISHERS_DIR="${PICKME_PUBLISHERS_DIR:-$HOME/.config/pickme/publishers}"
 
 usage() {
-  printf 'usage: %s --name <name> --dir <state-dir> [--start publisher:<file>|orca|claude]\n' "${0##*/}" >&2
+  printf 'usage: %s --name <name> --dir <state-dir> [--start publisher:<file>|orca|claude] [--share auto|orca|artifact]\n' "${0##*/}" >&2
   exit 2
 }
 
@@ -25,6 +26,13 @@ last_line() {
 
 bin_available() {
   if [[ "$1" == */* ]]; then [[ -x "$1" ]]; else command -v "$1" >/dev/null 2>&1; fi
+}
+
+# Inside an Orca terminal and with the CLI installed. The CLI alone is not enough: it is often
+# installed on machines that work in another terminal, where an Orca tab would be wrong.
+inside_orca() {
+  [[ -n "${ORCA_WORKTREE_ID:-}" || "${TERM_PROGRAM:-}" == "Orca" ]] || return 1
+  bin_available "$ORCA_BIN"
 }
 
 state_get() {
@@ -115,12 +123,14 @@ name=""
 dir=""
 start=""
 start_explicit=0
+share_arg=""
 
 while (( $# > 0 )); do
   case "$1" in
     --name) (( $# >= 2 )) || usage; name=$2; shift 2 ;;
     --dir) (( $# >= 2 )) || usage; dir=$2; shift 2 ;;
     --start) (( $# >= 2 )) || usage; start=$2; start_explicit=1; shift 2 ;;
+    --share) (( $# >= 2 )) || usage; share_arg=$2; shift 2 ;;
     *) usage ;;
   esac
 done
@@ -130,6 +140,17 @@ done
 decisions="$dir/decisions.json"
 state="$dir/state.json"
 [[ -f "$decisions" ]] || { printf 'error: %s not found\n' "$decisions" >&2; exit 2; }
+
+# 배포처는 --share, 설정 파일, auto 순서로 정한다. auto 는 Orca 안이면 orca, 아니면 artifact 다
+share="$share_arg"
+if [[ -z "$share" ]]; then
+  share=$("$PYTHON" "$CONFIG" get share 2>/dev/null)
+  case "$share" in auto|orca|artifact) ;; *) share=auto ;; esac
+fi
+case "$share" in
+  auto|orca|artifact) ;;
+  *) usage ;;
+esac
 
 if (( start_explicit == 0 )); then
   case "$(state_get channel)" in
@@ -148,6 +169,12 @@ esac
 
 want_publishers=1
 [[ "$start" == orca || "$start" == claude ]] && want_publishers=0
+
+want_orca=0
+case "$share" in
+  orca) want_orca=1 ;;
+  auto) inside_orca && want_orca=1 ;;
+esac
 
 # 발행기는 파일명 정렬 순서대로 시도한다. --start 또는 state.json 이 가리키는 발행기가
 # 있으면 그 앞의 발행기는 건너뛴다.
@@ -225,7 +252,7 @@ if (( want_publishers == 1 )) && (( ${#publishers[@]} > start_index )); then
   rm -f "$err_file"
 fi
 
-if [[ "$start" != claude ]]; then
+if [[ "$start" != claude ]] && (( want_orca == 1 )); then
   if ! bin_available "$ORCA_BIN"; then
     log_skip orca "orca not found at $ORCA_BIN"
   else

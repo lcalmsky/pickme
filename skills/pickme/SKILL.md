@@ -20,19 +20,27 @@ When the user types `/pickme setup` or asks for pickme setup, run this section a
 stop. It asks two questions and saves the answers.
 
 **Question 1.** Where the requester page opens. The requester round is local to this
-machine, so the page opens here. Offer `auto` (recommended: an Orca tab inside Orca,
-otherwise the default browser), `orca` (always an Orca tab), `browser` (always the default
-browser), or `none` (print the address only). In Claude Code use AskUserQuestion; in Codex
-ask in plain text and wait for the answer. Save the answer:
+machine, so the page opens here. Offer `auto` (recommended: an Orca tab inside an Orca
+terminal, otherwise the system default browser), `browser` (always the system default
+browser), `orca` (always an Orca tab), or `none` (print the address only). In Claude Code
+use AskUserQuestion; in Codex ask in plain text and wait for the answer. Save the answer:
 
 ```bash
 python3 <skill-dir>/config.py set open <value>
 ```
 
+`auto` means the run detects the environment itself: an Orca terminal (the `ORCA_WORKTREE_ID`
+variable is set, or `TERM_PROGRAM` is `Orca`) with the `orca` command installed opens an Orca
+tab, and anything else opens the system browser. If the Orca tab fails, the browser is tried.
+
 **Question 2.** Where the decider page is published. The default path needs nothing: with
-no publisher of your own, `deliver.sh` falls through to an Orca artifact and then to a Claude
-artifact, both always PIN-locked. When the user names a skill, CLI or command they already
-use for sharing, build a publisher for it:
+no publisher of your own, `deliver.sh` falls through to a locked page you publish as a
+Claude artifact. The built-in `share` setting chooses the channel before that fallback:
+`auto` (default: an Orca artifact inside an Orca terminal, otherwise the Claude artifact),
+`orca` (always an Orca artifact), or `artifact` (always the Claude artifact). Save it with
+`python3 <skill-dir>/config.py set share <value>` when the user asks to change it.
+When the user names a skill, CLI or command they already use for sharing, build a publisher
+for it:
 
 1. Read that skill's `SKILL.md` or the CLI's `--help` yourself to find the upload command,
    how to tell whether the session is authenticated, and the shape of the URL it returns.
@@ -124,13 +132,15 @@ answer back, so nothing is copied or pasted. The page it opens carries a **요�
 (`Confirm as requester`) button, and pressing it hands the reply straight to the agent:
 
 ```bash
-python3 <skill-dir>/serve.py --dir ~/.pickme/<name>
+python3 <skill-dir>/serve.py --dir ~/.pickme/<name> --timeout 600
 ```
 
 `serve.py` opens the page itself, using the setting from `/pickme setup` (or `--open <mode>`
 to override it for one run), and prints `opened: <mode>` or `open-failed: <mode> <reason>`
 after the `serving:` line. Opening happens on a background thread, so that line can also come
-last, after `submitted:` or `timeout`. In Claude Code start the command with
+last, after `submitted:` or `timeout`. `--timeout 600` gives the local page ten minutes before
+it switches to the remote requester page below, so always pass it for this round.
+In Claude Code start the command with
 `run_in_background`, give the user the `serving:` URL, and report an `open-failed:` reason in
 one line so the user can open the URL by hand. In Codex run the command in the foreground and
 wait for it to end. Before the first start, run `python3 <skill-dir>/config.py get open`; when
@@ -146,9 +156,66 @@ is in `<dir>/requester-reply.txt`: apply it and publish the decider phase right 
 <skill-dir>/render.py apply ~/.pickme/<name>/decisions.json ~/.pickme/<name>/requester-reply.txt
 ```
 
-If it ends with `timeout` and exit 3 instead, nobody submitted — ask the user whether to open
-it again. A pasted reply still works: apply it as in section 4, since the page keeps the copy
-button next to the send button as the fallback.
+#### When the local wait times out
+
+If it ends with `timeout` and exit 3 instead, nobody submitted locally within ten minutes.
+The requester's pre-pick is optional, but switch the same page to a remote confirmation page
+before giving up (Claude Code only; in Codex continue straight to the decider delivery and
+say the requester step timed out).
+
+1. Render the locked remote page. Its PIN is kept in `<dir>/state.json` under
+   `requester_pin`, so rendering it again keeps the same PIN and URL:
+
+   ```bash
+   <skill-dir>/render.py render ~/.pickme/<name>/decisions.json \
+     --out ~/.pickme/<name>/page-requester-remote.html --pin --remote
+   ```
+
+   Read the `pin:` line from its output. The page is PIN-locked like a decider page, but it
+   opens on the requester phase with the copy button beside the send button.
+2. Publish `<dir>/page-requester-remote.html` with the Claude Code `Artifact` tool,
+   `capabilities: {"db": {}, "user": {}}` and icon `checklist`. Its send button writes the
+   reply to the artifact db document `pickme/requester`; on a screen without the db the
+   button is unavailable and the copy button is the way back. In Codex there is no Artifact
+   tool and no db: give the user the local path and the PIN and stop.
+3. Notify the requester with the published URL and the PIN:
+
+   ```bash
+   <skill-dir>/notify.sh --name <name> --dir ~/.pickme/<name> --url <URL> --pin <PIN> --role requester
+   ```
+
+   Notifiers are executable files in `${PICKME_NOTIFIERS_DIR:-$HOME/.config/pickme/notifiers}`,
+   tried in filename order. A notifier that succeeds prints `notified: <where>` as its last
+   line, and `notify.sh` prints `notified: <notifier-file> <where>`; the rest are skipped
+   (`skip: <reason>` on stderr). When nothing notifies it prints `notify: none` and exits 3:
+   then tell the user the URL and PIN in the chat yourself, and use PushNotification when it
+   is available.
+4. Wait. After a `notified:` line, check whether that notifier supports waiting — it prints
+   `wait: supported` for `--probe`. If it does, run the same notifier with the same arguments
+   plus `--wait` using `run_in_background`; its last line is `replied: ...` (exit 0),
+   `timeout` (exit 3), or `error: ...` (exit 2). If it does not, ask the user to reply
+   "done" in the chat when they have pressed the button.
+5. On wake, read the db document once with ArtifactData `get`: `url` is the published URL,
+   `collection` is `pickme`, `doc_id` is `requester`, and `out_dir` is a scratch directory
+   under the state directory. If the document is not there yet, say so and wait again.
+   When it is there, ingest it:
+
+   ```bash
+   <skill-dir>/render.py ingest ~/.pickme/<name>/decisions.json --body <fetched file>
+   ```
+
+   `ingest` accepts the stored `{body, version, submitted_at}` wrapper or a bare reply body,
+   refuses a version that does not match `meta.version`, and refuses when
+   `<dir>/requester-reply.txt` already exists. Then apply it and publish the decider phase:
+
+   ```bash
+   <skill-dir>/render.py apply ~/.pickme/<name>/decisions.json ~/.pickme/<name>/requester-reply.txt
+   ```
+
+6. If the wait ends with `timeout`, nobody answered. Continue to the decider delivery
+   without the requester pick and say so in the reply — the requester pre-pick is optional.
+   A pasted reply still works before publishing: apply it as in section 4, since both the
+   local and the remote page keep the copy button.
 
 When the user does not want a requester round, add `"skip_requester": true` to the data first,
 and the publish below goes straight to the decider phase. That page is shared, so it is
@@ -160,8 +227,14 @@ published as it always was.
 
 ### Publishing channels
 
-`deliver.sh` tries the user's own publishers first, then Orca, then a Claude artifact. Report
-any `skip: <channel> <reason>` line in one line, so a silent downgrade is visible.
+`deliver.sh` tries the user's own publishers first, then the built-in channel the `share`
+setting allows: an Orca artifact (when `share` is `orca`, or `auto` inside an Orca terminal),
+and otherwise a Claude artifact. Report any `skip: <channel> <reason>` line in one line, so a
+silent downgrade is visible. A failed Orca publish falls through to the Claude artifact.
+
+An imshare publisher can be added under
+`${PICKME_PUBLISHERS_DIR:-$HOME/.config/pickme/publishers}` too, but its pages are only
+reachable on the internal network — do not create one unless the user asks.
 
 **Publishers.** Executable files in `${PICKME_PUBLISHERS_DIR:-$HOME/.config/pickme/publishers}`
 are tried in filename order (`10-intranet.sh`, `20-team-wiki.sh`). A missing or empty
@@ -181,16 +254,18 @@ one-time step — a login, a VPN. Run that command, show the user what it asks f
 their approval, then run `deliver.sh` once more with `--start publisher:<file>`. Never
 automate the login.
 
-**Built-in channels.** When no publisher delivers, the same run falls through to an Orca
-artifact and then to a locked local file. Branch on the last line of stdout:
+**Built-in channels.** When no publisher delivers, the same run ends at an Orca artifact or
+at a locked local file, which you publish as a Claude artifact. Branch on the last line of
+stdout:
 
 - `delivered: publisher:<file> <url>` — send the URL as is (with the PIN if one is printed).
-- `delivered: orca-artifact <url> pin=NNNN` — send the URL and the PIN.
+- `delivered: orca-artifact <url> pin=NNNN` — the page was published as an Orca artifact;
+  send the URL and the PIN.
 - `fallback: claude-artifact <file> pin=NNNN` — publish that locked file with the Claude
   Code `Artifact` tool (icon `checklist`) and send the resulting link plus the PIN. In Codex
   there is no Artifact tool: give the user the local path and the PIN and stop there.
 
-Orca and Claude artifacts are always PIN-locked; a publisher is locked only when it says so.
+A Claude artifact is always PIN-locked; a publisher is locked only when it says so.
 
 If the page you published is already the decider phase, it is finished work: tell the user
 the decider is ready to share — the link and the PIN if there is one — and stop. Sending it
@@ -244,10 +319,11 @@ user the page and the reply are different versions.
 |---|---|
 | `SKILL.md` | This procedure |
 | `template.html` | Page template; data is injected as JSON and rendered by JS |
-| `render.py` | `render` and `apply` subcommands |
-| `serve.py` | Opens the requester page on 127.0.0.1, opens it in a tab or browser, and writes the reply it submits |
-| `config.py` | `get`, `set` and `path` for the settings `/pickme setup` writes |
+| `render.py` | `render`, `apply` and `ingest` subcommands; `--remote` renders the db-backed requester page |
+| `serve.py` | Opens the requester page on 127.0.0.1, opens it in a browser or an Orca tab, and writes the reply it submits |
+| `config.py` | `get`, `set` and `path` for the settings `/pickme setup` writes (`open`, `share`) |
 | `lock.mjs` | PBKDF2-SHA256 → AES-GCM-256 encryption of the data blob |
-| `deliver.sh` | Publish chain: user publishers → orca artifact → Claude artifact |
+| `deliver.sh` | Publish chain: user publishers → Orca artifact → Claude artifact |
+| `notify.sh` | Notifier chain for the remote requester page (URL + PIN) and its wait contract |
 | `example.json` | Example data (a multi-part decision, a session origin, a custom-input decision) |
-| `test_render.py`, `test_serve.py`, `test_config.py`, `test_deliver.sh` | Unit tests and stubbed publish-chain tests |
+| `test_render.py`, `test_serve.py`, `test_config.py`, `test_deliver.sh`, `test_notify.sh` | Unit tests and stubbed publish/notify-chain tests |

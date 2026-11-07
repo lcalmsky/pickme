@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pickme 설정 파일을 읽고 쓴다. 지금 키는 요청자 페이지를 여는 곳(`open`) 하나뿐이다."""
+"""pickme 설정 파일을 읽고 쓴다. `open` 은 요청자 페이지를 여는 곳, `share` 는 결정권자 페이지를 올리는 곳이다."""
 import argparse
 import json
 import os
@@ -7,7 +7,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-KEYS = {"open": ("auto", "orca", "browser", "none")}
+KEYS = {
+    "open": ("auto", "orca", "browser", "none"),
+    "share": ("auto", "orca", "artifact"),
+}
 
 
 class ConfigError(Exception):

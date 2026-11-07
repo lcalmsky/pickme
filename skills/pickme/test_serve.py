@@ -11,6 +11,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 # 저장소 뿌리에서 `python3 -m unittest skills/pickme/test_serve.py` 로도 돌게 한다
@@ -40,13 +41,16 @@ def http(method, url, body=None, headers=None):
 
 
 class ServeHarness:
-    # --open none 이 기본이라 실제 브라우저나 Orca 탭이 열리지 않는다
+    # --open none 이 기본이라 실제 브라우저가 열리지 않는다
     def __init__(self, timeout="30", args=("--open", "none"), env=None):
         self.tmp = Path(tempfile.mkdtemp())
         shutil.copy(EXAMPLE, self.tmp / "decisions.json")
         # 설정 파일이 없는 상태에서 띄운다. 이 컴퓨터의 설정이 테스트로 새지 않게 한다
         proc_env = dict(os.environ)
         proc_env["PICKME_CONFIG"] = str(self.tmp / "config.json")
+        # Orca 감지는 테스트가 정한 값으로만 켜진다. 이 컴퓨터의 터미널 설정이 새지 않게 한다
+        for key in ("ORCA_WORKTREE_ID", "TERM_PROGRAM", "ORCA_BIN"):
+            proc_env.pop(key, None)
         for key, value in (env or {}).items():
             if value is None:
                 proc_env.pop(key, None)
@@ -168,8 +172,8 @@ class ServeTests(unittest.TestCase):
         self.assertEqual(self.serve.opened, "opened: none")
 
 
-BROWSER_BODY = 'printf "%s\\n" "$1" >> "$BROWSER_LOG"\n'
-ORCA_BODY = 'printf "%s\\n" "$*" >> "$CALL_LOG"\n'
+OPEN_BODY = 'printf "%s\\n" "$1" >> "$OPEN_LOG"\n'
+ORCA_BODY = 'printf "%s\\n" "$*" >> "$OPEN_LOG"\n'
 
 
 class OpenTests(unittest.TestCase):
@@ -194,27 +198,62 @@ class OpenTests(unittest.TestCase):
             return []
         return self.log.read_text(encoding="utf-8").splitlines()
 
-    def browser_env(self):
-        script = self.script("browser.sh", BROWSER_BODY)
-        return {"BROWSER": "%s %s" % (script, "%s"), "BROWSER_LOG": str(self.log)}
+    def open_env(self):
+        script = self.script("open.sh", OPEN_BODY)
+        return {"PICKME_OPEN_BIN": str(script), "OPEN_LOG": str(self.log)}
 
-    def orca_env(self):
-        script = self.script("orca.sh", ORCA_BODY)
-        return {"ORCA_BIN": str(script), "CALL_LOG": str(self.log)}
+    def orca_env(self, body=ORCA_BODY, **extra):
+        script = self.script("orca.sh", body)
+        env = {"ORCA_BIN": str(script), "OPEN_LOG": str(self.log)}
+        env.update(extra)
+        return env
 
-    def test_open_browser_records_the_serving_url(self):
-        serve = self.start(("--open", "browser"), self.browser_env())
+    def test_open_browser_calls_the_open_binary_with_the_serving_url(self):
+        serve = self.start(("--open", "browser"), self.open_env())
         self.assertEqual(serve.opened, "opened: browser")
         self.assertEqual(self.calls(), [serve.base])
 
-    def test_open_orca_runs_tab_create(self):
+    def test_open_orca_calls_the_orca_tab_command(self):
         serve = self.start(("--open", "orca"), self.orca_env())
         self.assertEqual(serve.opened, "opened: orca")
-        self.assertEqual(self.calls(), ["tab create --url %s" % serve.base])
+        self.assertEqual(len(self.calls()), 1)
+        self.assertIn("tab create --url %s" % serve.base, self.calls()[0])
 
-    def test_missing_orca_binary_is_reported_and_the_server_keeps_serving(self):
-        serve = self.start(("--open", "orca"), {"ORCA_BIN": str(self.scratch / "no-such-orca")})
-        self.assertTrue(serve.opened.startswith("open-failed: orca "), serve.opened)
+    def test_auto_inside_orca_opens_an_orca_tab(self):
+        env = self.orca_env(TERM_PROGRAM="Orca")
+        serve = self.start(("--open", "auto"), env)
+        self.assertEqual(serve.opened, "opened: orca")
+        self.assertIn("tab create --url %s" % serve.base, self.calls()[0])
+
+    def test_auto_inside_orca_is_also_detected_by_the_worktree_id(self):
+        env = self.orca_env(ORCA_WORKTREE_ID="wt-1")
+        serve = self.start(("--open", "auto"), env)
+        self.assertEqual(serve.opened, "opened: orca")
+        self.assertIn("tab create", self.calls()[0])
+
+    def test_auto_outside_orca_opens_the_browser_even_with_orca_installed(self):
+        env = self.orca_env()
+        env.update(self.open_env())
+        serve = self.start(("--open", "auto"), env)
+        self.assertEqual(serve.opened, "opened: browser")
+        self.assertEqual(self.calls(), [serve.base])
+
+    def test_a_failing_orca_tab_falls_back_to_the_browser(self):
+        env = self.orca_env('printf "no sash\\n" >&2\nexit 1\n')
+        env.update(self.open_env())
+        serve = self.start(("--open", "orca"), env)
+        self.assertEqual(serve.opened, "opened: browser")
+        self.assertEqual(self.calls(), [serve.base])
+
+    def test_auto_opens_the_browser_without_orca(self):
+        serve = self.start(("--open", "auto"), self.open_env())
+        self.assertEqual(serve.opened, "opened: browser")
+        self.assertEqual(self.calls(), [serve.base])
+
+    def test_a_failing_open_binary_is_reported_and_the_server_keeps_serving(self):
+        script = self.script("failing.sh", 'printf "cannot open\\n" >&2\nexit 1\n')
+        serve = self.start(("--open", "browser"), {"PICKME_OPEN_BIN": str(script)})
+        self.assertEqual(serve.opened, "open-failed: browser cannot open")
         self.assertEqual(http("GET", serve.base)[0], 200)
 
     def test_open_mode_comes_from_the_config_file(self):
@@ -223,6 +262,25 @@ class OpenTests(unittest.TestCase):
         serve = self.start((), {"PICKME_CONFIG": str(config)})
         self.assertEqual(serve.opened, "opened: none")
 
+    def test_a_saved_orca_config_opens_an_orca_tab(self):
+        config = self.scratch / "config.json"
+        config.write_text('{"open": "orca"}', encoding="utf-8")
+        env = self.orca_env()
+        env["PICKME_CONFIG"] = str(config)
+        serve = self.start((), env)
+        self.assertEqual(serve.opened, "opened: orca")
+        self.assertIn("tab create", self.calls()[0])
+
+    def test_the_saved_browser_config_wins_over_auto_inside_orca(self):
+        config = self.scratch / "config.json"
+        config.write_text('{"open": "browser"}', encoding="utf-8")
+        env = self.orca_env(TERM_PROGRAM="Orca")
+        env.update(self.open_env())
+        env["PICKME_CONFIG"] = str(config)
+        serve = self.start((), env)
+        self.assertEqual(serve.opened, "opened: browser")
+        self.assertEqual(self.calls(), [serve.base])
+
     def test_broken_config_is_reported_and_the_server_keeps_serving(self):
         config = self.scratch / "config.json"
         config.write_text("{not json", encoding="utf-8")
@@ -230,47 +288,25 @@ class OpenTests(unittest.TestCase):
         self.assertTrue(serve.opened.startswith("open-failed: config "), serve.opened)
         self.assertEqual(http("GET", serve.base)[0], 200)
 
-    def test_auto_inside_orca_opens_an_orca_tab(self):
-        env = self.orca_env()
-        env["TERM_PROGRAM"] = "Orca"
-        serve = self.start(("--open", "auto"), env)
-        self.assertEqual(serve.opened, "opened: orca")
-        self.assertEqual(self.calls(), ["tab create --url %s" % serve.base])
 
-    def test_auto_outside_orca_opens_the_browser(self):
-        env = self.browser_env()
-        env["TERM_PROGRAM"] = None
-        serve = self.start(("--open", "auto"), env)
-        self.assertEqual(serve.opened, "opened: browser")
-        self.assertEqual(self.calls(), [serve.base])
-
-    def test_auto_falls_back_to_the_browser_without_orca(self):
-        env = self.browser_env()
-        env["TERM_PROGRAM"] = "Orca"
-        env["ORCA_BIN"] = str(self.scratch / "no-such-orca")
-        serve = self.start(("--open", "auto"), env)
-        self.assertEqual(serve.opened, "opened: browser")
-        self.assertEqual(self.calls(), [serve.base])
-
-
-class SlowBrowserTests(unittest.TestCase):
-    # $BROWSER 명령이 끝나기를 기다리는 열기가 서버 루프를 막지 않는지 본다
+class SlowOpenTests(unittest.TestCase):
+    # open 프로세스가 끝나기를 기다리는 열기가 서버 루프를 막지 않는지 본다
     def setUp(self):
         self.scratch = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.scratch, True)
         self.log = self.scratch / "calls.log"
-        script = self.scratch / "slow-browser.sh"
+        script = self.scratch / "slow-open.sh"
         script.write_text(
-            '#!/bin/sh\nsleep 5\nprintf "%%s\\n" "$1" >> "$BROWSER_LOG"\n', encoding="utf-8")
+            '#!/bin/sh\nsleep 5\nprintf "%%s\\n" "$1" >> "$OPEN_LOG"\n', encoding="utf-8")
         script.chmod(0o755)
-        self.env = {"BROWSER": "%s %s" % (script, "%s"), "BROWSER_LOG": str(self.log)}
+        self.env = {"PICKME_OPEN_BIN": str(script), "OPEN_LOG": str(self.log)}
 
     def start(self, timeout):
         serve = ServeHarness(timeout=timeout, args=("--open", "browser"), env=self.env)
         self.addCleanup(serve.close)
         return serve
 
-    def test_server_serves_and_takes_a_submit_while_the_browser_is_slow(self):
+    def test_server_serves_and_takes_a_submit_while_the_open_is_slow(self):
         serve = self.start("30")
         started = time.monotonic()
         self.assertEqual(http("GET", serve.base)[0], 200)
@@ -280,7 +316,7 @@ class SlowBrowserTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(serve.proc.wait(timeout=10), 0)
 
-    def test_timeout_is_not_delayed_by_a_slow_browser(self):
+    def test_timeout_is_not_delayed_by_a_slow_open(self):
         serve = self.start("2")
         started = time.monotonic()
         self.assertEqual(serve.proc.wait(timeout=10), 3)
@@ -288,16 +324,26 @@ class SlowBrowserTests(unittest.TestCase):
         self.assertEqual(serve.proc.stdout.read().strip().splitlines()[-1], "timeout")
 
 
-class BrowserUnitTests(unittest.TestCase):
-    # webbrowser.open 이 False 인 경우는 실제 브라우저로 흘러가므로 프로세스로 시험하지 않는다
+class OpenBinaryUnitTests(unittest.TestCase):
+    # webbrowser.open 은 실제 브라우저로 흘러가므로 mock 으로만 시험한다
+    def setUp(self):
+        self.scratch = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.scratch, True)
+        self.missing = str(self.scratch / "no-such-open")
+
+    def test_a_missing_open_binary_falls_back_to_webbrowser(self):
+        with mock.patch.dict(os.environ, {"PICKME_OPEN_BIN": self.missing}), \
+                mock.patch.object(serve.webbrowser, "open", return_value=True) as opened:
+            self.assertEqual(serve.open_via_browser("http://127.0.0.1:1/tok/"), (True, None))
+            opened.assert_called_once_with("http://127.0.0.1:1/tok/")
+
     def test_false_from_webbrowser_is_a_failure(self):
-        original = serve.webbrowser.open
-        serve.webbrowser.open = lambda url: False
-        self.addCleanup(setattr, serve.webbrowser, "open", original)
-        self.assertEqual(serve.open_via_browser("http://127.0.0.1:1/tok/"),
-                         (False, "no browser available"))
-        self.assertTrue(serve.open_line("browser", "http://127.0.0.1:1/tok/")
-                        .startswith("open-failed: browser "))
+        with mock.patch.dict(os.environ, {"PICKME_OPEN_BIN": self.missing}), \
+                mock.patch.object(serve.webbrowser, "open", return_value=False):
+            self.assertEqual(serve.open_via_browser("http://127.0.0.1:1/tok/"),
+                             (False, "no browser available"))
+            self.assertTrue(serve.open_line("browser", "http://127.0.0.1:1/tok/")
+                            .startswith("open-failed: browser "))
 
 
 if __name__ == "__main__":

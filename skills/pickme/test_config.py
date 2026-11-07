@@ -63,6 +63,25 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")),
                          {"open": "auto", "future": "x"})
 
+    def test_share_key_is_saved_alongside_open(self):
+        self.run_config("set", "open", "auto")
+        saved = self.run_config("set", "share", "orca")
+        self.assertEqual(saved.returncode, 0)
+        self.assertEqual(saved.stdout.strip(), "saved: share=orca")
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")),
+                         {"open": "auto", "share": "orca"})
+
+    def test_share_accepts_each_mode(self):
+        for value in ("auto", "orca", "artifact"):
+            proc = self.run_config("set", "share", value)
+            self.assertEqual(proc.returncode, 0, value)
+
+    def test_unknown_share_value_exits_two_and_is_not_saved(self):
+        proc = self.run_config("set", "share", "browser")
+        self.assertEqual(proc.returncode, 2)
+        self.assertTrue(proc.stderr.startswith("error: "), proc.stderr)
+        self.assertFalse(self.path.exists())
+
     def test_unknown_key_exits_two(self):
         for args in (("get", "decider"), ("set", "decider", "none")):
             proc = self.run_config(*args)

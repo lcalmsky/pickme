@@ -8,6 +8,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -28,6 +29,8 @@ VERSION_RE = re.compile(r"^v(\d+)$")
 LANGS = ("ko", "en")
 ROLE_DEFAULT = {"ko": "결정권자", "en": "Decider"}
 TITLE = {"ko": "%s 결정 요청", "en": "Decision request for %s"}
+# The remote page goes back to the requester, so its lock screen must not name the decider.
+REMOTE_TITLE = {"ko": "요청자 확인 요청", "en": "Requester confirmation request"}
 CUSTOM_LABEL = {"ko": "직접 입력", "en": "Custom input"}
 DIFF_LINE = {"ko": "요청자와 다른 선택: %d개", "en": "Different from the requester: %d"}
 
@@ -88,6 +91,31 @@ def build_page(title, payload, lang):
     return page.replace("__APQ_PAYLOAD__", blob)
 
 
+def state_path_for(data_path):
+    return Path(data_path).resolve().with_name("state.json")
+
+
+def read_state(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def stored_requester_pin(data_path):
+    value = str(read_state(state_path_for(data_path)).get("requester_pin") or "")
+    return value if re.fullmatch(r"[0-9]{4}", value) else None
+
+
+def store_requester_pin(data_path, pin):
+    path = state_path_for(data_path)
+    data = read_state(path)
+    data["requester_pin"] = pin
+    write_json(str(path), data)
+
+
 def lock_payload(data, pin):
     node = os.environ.get("APQ_NODE") or shutil.which("node") or "node"
     body = json.dumps(data, ensure_ascii=False).encode("utf-8")
@@ -114,13 +142,27 @@ def cmd_render(args):
     # submit_url 은 요청자 단계를 로컬로 여는 잠금 없는 페이지 전용이다
     if args.submit_url and locked:
         fail("--submit-url cannot be combined with --pin")
+    if args.remote and not locked:
+        fail("--remote requires --pin")
+    if args.remote and args.submit_url:
+        fail("--remote cannot be combined with --submit-url")
     pin_value = None
     if locked:
-        pin_value = args.pin_value or "%04d" % secrets.randbelow(10000)
+        pin_value = args.pin_value
+        if args.remote:
+            # Re-rendering the remote page must keep the URL and PIN, so the PIN lives in state.json.
+            page_title = REMOTE_TITLE[lang]
+            pin_value = pin_value or stored_requester_pin(args.data)
+        if not pin_value:
+            pin_value = "%04d" % secrets.randbelow(10000)
         if not re.fullmatch(r"[0-9]{4}", pin_value):
             fail("pin must be 4 digits")
+        if args.remote:
+            store_requester_pin(args.data, pin_value)
         # The lock screen renders before decryption, so the role reaches it through its own key.
         payload = {"locked": True, "title": page_title}
+        if args.remote:
+            payload["remote"] = True
         payload.update(lock_payload(data, pin_value))
         payload["iterations"] = PBKDF2_ITERATIONS
         title = page_title
@@ -289,6 +331,67 @@ def cmd_apply(args):
         print(DIFF_LINE[lang] % len(diff))
 
 
+def selection_version(text):
+    for line in text.splitlines():
+        match = CODE_LINE_RE.match(line.strip())
+        if match:
+            return parse_code(match.group(1).strip())["version"]
+    return None
+
+
+def write_atomic(path, text):
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".reply-")
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp, str(path))
+    except OSError as exc:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        fail("cannot write %s: %s" % (path, exc))
+
+
+def cmd_ingest(args):
+    data = read_json(args.data)
+    try:
+        raw = Path(args.body).read_text(encoding="utf-8")
+    except OSError:
+        fail("cannot read %s" % args.body)
+    # The artifact db stores {body, version, submitted_at}; a pasted file is the bare body.
+    try:
+        document = json.loads(raw)
+    except ValueError:
+        document = None
+    wrapped = isinstance(document, dict) and "body" in document
+    if wrapped:
+        if not isinstance(document.get("body"), str):
+            fail("invalid body in %s" % args.body)
+        body = document["body"]
+        version = document.get("version")
+    else:
+        body = raw
+        version = selection_version(raw)
+    if version is None:
+        fail("no version in body" if wrapped else "no selection code line found")
+    try:
+        reply_version = int(str(version).strip())
+    except ValueError:
+        fail("bad version in body: %s" % version)
+    meta = data.get("meta") or {}
+    if reply_version != int(meta.get("version") or 0):
+        fail("version mismatch (page v%s, reply v%s)" % (meta.get("version"), reply_version))
+
+    out = Path(args.data).resolve().with_name("requester-reply.txt")
+    if out.exists():
+        fail("reply exists: %s" % out)
+    write_atomic(out, body)
+    print("ingested: %s" % out)
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog="render.py")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -299,12 +402,18 @@ def main(argv):
     render_parser.add_argument("--pin", action="store_true")
     render_parser.add_argument("--pin-value", default=None)
     render_parser.add_argument("--submit-url", default=None)
+    render_parser.add_argument("--remote", action="store_true")
     render_parser.set_defaults(func=cmd_render)
 
     apply_parser = sub.add_parser("apply")
     apply_parser.add_argument("data")
     apply_parser.add_argument("pasted")
     apply_parser.set_defaults(func=cmd_apply)
+
+    ingest_parser = sub.add_parser("ingest")
+    ingest_parser.add_argument("data")
+    ingest_parser.add_argument("--body", required=True)
+    ingest_parser.set_defaults(func=cmd_ingest)
 
     args = parser.parse_args(argv)
     args.func(args)

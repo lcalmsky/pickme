@@ -512,7 +512,7 @@ class RenderTests(unittest.TestCase):
         self.assertIn('headers: { "Content-Type": "text/plain" }', text)
         self.assertIn('body: buildText(),', text)
         self.assertIn('toast(t("toastSubmitFailed"));', text)
-        self.assertIn('abCount.textContent = t("submittedMsg");', text)
+        self.assertIn('abCount.textContent = t(remoteMode ? "remoteSubmittedMsg" : "submittedMsg");', text)
         self.assertIn("abSubmit.disabled = true;", text)
         self.assertIn("abBtn.disabled = true;", text)
 
@@ -539,7 +539,7 @@ class RenderTests(unittest.TestCase):
         payload, text = payload_of(out)
         # 버튼은 submitMode 일 때만 만들어진다. 페이지 소스가 아니라 payload 가 기준이다
         self.assertNotIn("submit_url", payload)
-        self.assertIn('var submitMode = phase === "requester" && !!submitUrl;', text)
+        self.assertIn('var submitMode = phase === "requester" && (!!submitUrl || remoteMode);', text)
         self.assertIn('payload.submit_url === "string" ? payload.submit_url : ""', text)
 
     def test_submit_url_with_pin_is_refused(self):
@@ -709,6 +709,143 @@ class ApplyTests(unittest.TestCase):
 
     def test_missing_code_line(self):
         proc = self.apply("아무 내용도 없습니다\n")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("no selection code line", proc.stderr)
+
+
+class RemoteRenderTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.decisions = self.tmp / "decisions.json"
+        self.decisions.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+        self.out = self.tmp / "page-requester-remote.html"
+
+    def render(self, *args):
+        return run_render("render", str(self.decisions), "--out", str(self.out), *args)
+
+    def pin_of(self, stdout):
+        lines = [line for line in stdout.splitlines() if line.startswith("pin: ")]
+        self.assertEqual(len(lines), 1, stdout)
+        return lines[0][len("pin: "):]
+
+    def test_remote_page_is_locked_and_submits_to_the_artifact_db(self):
+        proc = self.render("--pin", "--remote")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertRegex(self.pin_of(proc.stdout), r"^[0-9]{4}$")
+        payload, text = payload_of(self.out)
+        self.assertIs(payload["locked"], True)
+        self.assertIs(payload["remote"], True)
+        self.assertNotIn("submit_url", payload)
+        self.assertIn("요청자", payload["title"])
+        self.assertNotIn("디자이너", payload["title"])
+        self.assertIn('api.use("db")', text)
+        self.assertIn('db.doc("pickme/requester").set({', text)
+        self.assertIn("body: buildText(),", text)
+        self.assertIn("version: meta.version,", text)
+        self.assertIn("submitted_at: new Date().toISOString(),", text)
+        self.assertIn("var remoteMode = payload.remote === true;", text)
+        self.assertIn('var submitMode = phase === "requester" && (!!submitUrl || remoteMode);', text)
+        self.assertIn("function remoteUnavailable()", text)
+        self.assertIn('t("toastRemoteUnavailable")', text)
+
+    def test_remote_page_hides_plaintext_like_a_decider_lock(self):
+        self.assertEqual(self.render("--pin", "--remote").returncode, 0)
+        _, text = payload_of(self.out)
+        data = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+        for decision in data["decisions"]:
+            self.assertNotIn(decision["title"], text)
+
+    def test_remote_pin_is_reused_from_state_json(self):
+        first = self.render("--pin", "--remote")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        pin = self.pin_of(first.stdout)
+        state = json.loads((self.tmp / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["requester_pin"], pin)
+        second = self.render("--pin", "--remote")
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(self.pin_of(second.stdout), pin)
+
+    def test_remote_honours_an_explicit_pin_value(self):
+        proc = self.render("--pin", "--remote", "--pin-value", "0421")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.pin_of(proc.stdout), "0421")
+        state = json.loads((self.tmp / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["requester_pin"], "0421")
+
+    def test_remote_without_pin_is_refused(self):
+        proc = self.render("--remote")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--remote requires --pin", proc.stderr)
+
+    def test_remote_with_submit_url_is_refused(self):
+        proc = self.render("--pin", "--remote", "--submit-url", "http://127.0.0.1:1/x/submit")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--submit-url cannot be combined with --pin", proc.stderr)
+
+
+class IngestTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.decisions = self.tmp / "decisions.json"
+        self.decisions.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+
+    def body_file(self, text, name="body.json"):
+        path = self.tmp / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def ingest(self, path):
+        return subprocess.run(
+            [sys.executable, str(RENDER), "ingest", str(self.decisions), "--body", str(path)],
+            capture_output=True, text=True)
+
+    def reply_path(self):
+        return self.tmp / "requester-reply.txt"
+
+    def test_wrapped_document_writes_the_body(self):
+        path = self.body_file(json.dumps(
+            {"body": REQUESTER_REPLY, "version": 1, "submitted_at": "2026-11-07T10:00:00Z"},
+            ensure_ascii=False))
+        proc = self.ingest(path)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("ingested: %s" % self.reply_path().resolve(), proc.stdout)
+        self.assertEqual(self.reply_path().read_text(encoding="utf-8"), REQUESTER_REPLY)
+
+    def test_bare_body_is_written(self):
+        proc = self.ingest(self.body_file(REQUESTER_REPLY, "reply.txt"))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.reply_path().read_text(encoding="utf-8"), REQUESTER_REPLY)
+
+    def test_wrapped_version_mismatch_is_refused(self):
+        path = self.body_file(json.dumps({"body": REQUESTER_REPLY, "version": 2}))
+        proc = self.ingest(path)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("version mismatch (page v1, reply v2)", proc.stderr)
+        self.assertFalse(self.reply_path().exists())
+
+    def test_bare_body_version_mismatch_is_refused(self):
+        proc = self.ingest(self.body_file(REQUESTER_REPLY.replace("|v1|", "|v2|"), "reply.txt"))
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("version mismatch", proc.stderr)
+        self.assertFalse(self.reply_path().exists())
+
+    def test_an_existing_reply_is_refused(self):
+        self.reply_path().write_text("earlier reply\n", encoding="utf-8")
+        proc = self.ingest(self.body_file(REQUESTER_REPLY, "reply.txt"))
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("reply exists", proc.stderr)
+        self.assertEqual(self.reply_path().read_text(encoding="utf-8"), "earlier reply\n")
+
+    def test_a_non_text_body_is_refused(self):
+        path = self.body_file(json.dumps({"body": {"picks": {}}, "version": 1}))
+        proc = self.ingest(path)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("invalid body", proc.stderr)
+
+    def test_a_bare_body_without_a_code_line_is_refused(self):
+        proc = self.ingest(self.body_file("아무 내용도 없습니다\n", "reply.txt"))
         self.assertEqual(proc.returncode, 2)
         self.assertIn("no selection code line", proc.stderr)
 

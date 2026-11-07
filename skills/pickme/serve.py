@@ -19,6 +19,9 @@ HERE = Path(__file__).resolve().parent
 MAX_BODY = 256 * 1024
 DEFAULT_TIMEOUT = 3600
 OPEN_MODES = ("auto", "orca", "browser", "none")
+# A bare `open` can resolve to a terminal's in-app browser wrapper; the absolute path is the system default.
+DEFAULT_OPEN_BIN = "/usr/bin/open"
+OPEN_TIMEOUT = 10
 ORCA_TIMEOUT = 10
 
 
@@ -35,6 +38,49 @@ def executable(binary):
 
 def orca_binary():
     return os.environ.get("ORCA_BIN") or "orca"
+
+
+def inside_orca():
+    # Being inside an Orca terminal and having the CLI installed are two separate facts; both are needed.
+    inside = bool(os.environ.get("ORCA_WORKTREE_ID")) or os.environ.get("TERM_PROGRAM") == "Orca"
+    return inside and executable(orca_binary())
+
+
+def open_binary():
+    override = os.environ.get("PICKME_OPEN_BIN")
+    if override:
+        return override
+    return DEFAULT_OPEN_BIN if sys.platform == "darwin" else None
+
+
+def run_open(binary, url):
+    try:
+        proc = subprocess.run([binary, url],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              timeout=OPEN_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return False, "timed out after %ds" % OPEN_TIMEOUT
+    except OSError as exc:
+        return False, str(exc)
+    if proc.returncode != 0:
+        text = (proc.stderr or proc.stdout).decode("utf-8", "replace").strip()
+        return False, (text.splitlines() or ["exit %d" % proc.returncode])[0]
+    return True, None
+
+
+def open_via_webbrowser(url):
+    try:
+        opened = webbrowser.open(url)
+    except Exception as exc:
+        return False, str(exc) or exc.__class__.__name__
+    return (True, None) if opened else (False, "no browser available")
+
+
+def open_via_browser(url):
+    binary = open_binary()
+    if binary and executable(binary):
+        return run_open(binary, url)
+    return open_via_webbrowser(url)
 
 
 def open_via_orca(url):
@@ -55,22 +101,20 @@ def open_via_orca(url):
     return True, None
 
 
-def open_via_browser(url):
-    try:
-        opened = webbrowser.open(url)
-    except Exception as exc:
-        return False, str(exc) or exc.__class__.__name__
-    return (True, None) if opened else (False, "no browser available")
-
-
 def open_line(mode, url):
     if mode == "auto":
-        inside_orca = os.environ.get("TERM_PROGRAM") == "Orca" and executable(orca_binary())
-        mode = "orca" if inside_orca else "browser"
+        mode = "orca" if inside_orca() else "browser"
     if mode == "none":
         return "opened: none"
-    opened, reason = open_via_orca(url) if mode == "orca" else open_via_browser(url)
-    return "opened: %s" % mode if opened else "open-failed: %s %s" % (mode, reason)
+    if mode == "orca":
+        opened, reason = open_via_orca(url)
+        if opened:
+            return "opened: orca"
+        # The tab command can fail while the browser still reaches the page.
+        opened, reason = open_via_browser(url)
+        return "opened: browser" if opened else "open-failed: browser %s" % reason
+    opened, reason = open_via_browser(url)
+    return "opened: browser" if opened else "open-failed: browser %s" % reason
 
 
 def resolve_open_mode(requested):

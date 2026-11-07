@@ -114,7 +114,7 @@ Three steps. The agent collects the open decisions and writes the data, the requ
 | Step | What happens |
 |---|---|
 | 1. Requester | The page opens on a local server. Picking and pressing `Confirm as requester` hands the reply to the agent |
-| 2. Decider | The same page is published to a shared host or as an Orca artifact. The decider picks and copies the result text back to the requester |
+| 2. Decider | The same page is published to a shared host or as a Claude artifact. The decider picks and copies the result text back to the requester |
 | 3. Agent | `render.py apply` parses the text the decider sent, fixes what was decided, and continues the work that was blocked |
 
 When there is no requester round, put `skip_requester` in the data and publish the decider page directly. The decider's role is free: a PO, a designer, a developer, a QA — whoever owns the call. The role name goes on the screen as written, so use the wording the team uses.
@@ -125,15 +125,19 @@ A page without the requester round has no requester cell; the approval cells hol
 
 ### Setup
 
-`/pickme setup` fixes two things. Where the requester page opens is `auto` (an Orca tab inside Orca, otherwise the default browser), `orca`, `browser`, or `none`. The publishing route needs nothing to start with: the default is an Orca artifact and then a Claude artifact. When you name a skill or CLI you already publish with, the agent reads its docs and `--help`, builds a publisher file and registers it, then runs it once against a test page. Run `/pickme setup` again to change an answer.
+`/pickme setup` fixes two things. Where the requester page opens is `auto` (recommended: an Orca tab inside an Orca terminal, otherwise the system default browser), `browser` (always the system default browser), `orca` (always an Orca tab), or `none` (print the address only). `auto` reads the environment itself: it opens an Orca tab only when `ORCA_WORKTREE_ID` is set or `TERM_PROGRAM` is `Orca` and the `orca` command is installed, and falls back to the browser if the Orca tab fails. Orca installed outside an Orca terminal opens the browser.
+
+The publishing route is set by the `share` key: `auto` (default: an Orca artifact inside an Orca terminal, otherwise a Claude artifact), `orca` (always an Orca artifact), or `artifact` (always a Claude artifact); save it with `python3 skills/pickme/config.py set share <value>`. When you name a skill or CLI you already publish with, the agent reads its docs and `--help`, builds a publisher file and registers it, then runs it once against a test page. Run `/pickme setup` again to change an answer.
 
 ### The requester round opens locally
 
-The requester is the user on this machine, so that round does not go to a shared host. `serve.py` opens the page on 127.0.0.1 instead, opening it as an Orca tab or in the default browser as the setting says. The page's `Confirm as requester` button sends the reply to that server, which writes it to a file and exits, so nothing is copied or pasted. If the button is blocked, the `Copy result` button beside it still works as before.
+The requester is the user on this machine, so that round does not go to a shared host. `serve.py` opens the page on 127.0.0.1 instead, opening it in an Orca tab or the system default browser as the setting says. The page's `Confirm as requester` button sends the reply to that server, which writes it to a file and exits, so nothing is copied or pasted. If the button is blocked, the `Copy result` button beside it still works as before.
+
+The local wait is 10 minutes (`--timeout 600`). If nobody presses the button in that time, the same content is rendered as a locked remote confirmation page and published as a Claude artifact; its `Confirm as requester` button writes the reply to the artifact db (`pickme/requester`). `notify.sh` sends the published URL and PIN to the requester through notifiers (`~/.config/pickme/notifiers`), and the agent reads that db document back to collect the reply. With no notifier at all it gives the URL and PIN in the chat. On a screen without the db, the `Copy result` button stays in place of the send button.
 
 ## Publishing channels
 
-The shared page is published through the user's own publishers first, then an Orca artifact, then a Claude artifact (a local file). A path this repository does not know — an internal share host, say — is added with one publisher file.
+The shared page is published through the user's own publishers first, then an Orca artifact (when `share` allows it), then a Claude artifact (a local file). A path this repository does not know — an internal share host, say — is added with one publisher file.
 
 A publisher is an executable file in `${PICKME_PUBLISHERS_DIR:-$HOME/.config/pickme/publishers}`, tried in filename order. A missing or empty directory skips the whole step silently. Each publisher is called as:
 
@@ -164,6 +168,7 @@ Four digits stop someone reading over a shoulder; they do not stop an offline gu
 ```bash
 python3 -m unittest skills/pickme/test_render.py skills/pickme/test_serve.py skills/pickme/test_config.py
 bash skills/pickme/test_deliver.sh
+bash skills/pickme/test_notify.sh
 ```
 
 The eight example figures are captured with headless Chrome on a machine that has it:

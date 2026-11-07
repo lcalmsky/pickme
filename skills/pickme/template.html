@@ -290,6 +290,8 @@
   var root = document.getElementById("apq-root");
   // 로컬 제출 서버가 페이지를 띄운 경우에만 채워진다. 없으면 지금까지의 복사 흐름 그대로다
   var submitUrl = typeof payload.submit_url === "string" ? payload.submit_url : "";
+  // 원격 확인 페이지는 HTTP 대신 Claude 아티팩트 db 에 답을 쓴다
+  var remoteMode = payload.remote === true;
 
   // 화면 문구는 이 사전 하나에 모은다. 구조 줄(복사 텍스트 머리말)은 render.py 의 정규식과 맞춰 둔다
   var I18N =   {
@@ -323,6 +325,9 @@
       "copyResult": "결과 복사",
       "toastCopyManual": "직접 복사해 주세요",
       "submittedMsg": "전달했어요. 에이전트가 이어서 진행합니다. 이 창은 닫아도 됩니다",
+      "remoteSubmittedMsg": "제출했어요. 세션이 다음 확인(최대 5분) 때 가져갑니다",
+      "remoteUnavailable": "이 화면에서는 제출할 수 없습니다",
+      "toastRemoteUnavailable": "이 화면에서는 제출할 수 없습니다. 결과 복사로 전달해 주세요",
       "unselectedShort": "미선택 {n}개",
       "unselectedGuard": "{n}개를 아직 고르지 않았어요",
       "showUnpicked": "미선택 항목 보기",
@@ -411,6 +416,9 @@
       "copyResult": "Copy result",
       "toastCopyManual": "Please copy it by hand",
       "submittedMsg": "Sent. The agent continues from here; you can close this window",
+      "remoteSubmittedMsg": "Submitted. The session picks it up on its next check (up to 5 minutes)",
+      "remoteUnavailable": "This page cannot submit",
+      "toastRemoteUnavailable": "This page cannot submit. Pass the result with Copy result",
       "unselectedShort": "{n} not selected",
       "unselectedGuard": "{n} not picked yet",
       "showUnpicked": "Show unpicked",
@@ -721,7 +729,7 @@
     var ui = {};
     var animateId = null;
     var completeSeen = null;
-    var submitMode = phase === "requester" && !!submitUrl;
+    var submitMode = phase === "requester" && (!!submitUrl || remoteMode);
     var submitted = false;
 
     function requesterDiffers(part) {
@@ -865,16 +873,49 @@
     }
 
     function markSubmitted() {
-      abCount.textContent = t("submittedMsg");
+      abCount.textContent = t(remoteMode ? "remoteSubmittedMsg" : "submittedMsg");
       abCount.classList.add("ready");
       abWarn.textContent = "";
       abSubmit.disabled = true;
       abBtn.disabled = true;
     }
 
+    function claudeUse() {
+      var api = window.claude;
+      if (!api || typeof api.use !== "function") { return Promise.resolve(null); }
+      try { return Promise.resolve(api.use("db")); } catch (e) { return Promise.resolve(null); }
+    }
+
+    // db 가 없는 화면(로컬 파일, Codex)에서는 복사 버튼이 그대로 남는 예전 흐름으로 돌아간다
+    function remoteUnavailable() {
+      abSubmit.disabled = true;
+      abWarn.textContent = t("remoteUnavailable");
+      toast(t("toastRemoteUnavailable"));
+    }
+
+    function submitRemote(force) {
+      if (unselectedCount() > 0 && !force) { openGuard("submit"); return; }
+      abSubmit.disabled = true;
+      claudeUse().then(function (db) {
+        if (!db) { remoteUnavailable(); return null; }
+        return Promise.resolve(db.doc("pickme/requester").set({
+          body: buildText(),
+          version: meta.version,
+          submitted_at: new Date().toISOString(),
+        })).then(function () {
+          submitted = true;
+          markSubmitted();
+        });
+      }).catch(function () {
+        abSubmit.disabled = false;
+        toast(t("toastSubmitFailed"));
+      });
+    }
+
     function submitReply(force) {
       // 확인 단계의 "그대로 보내기" 가 force 로 부른다. 그 밖에는 미선택이 남았으면 여기서 멈춘다
       if (unselectedCount() > 0 && !force) { openGuard("submit"); return; }
+      if (remoteMode) { submitRemote(force); return; }
       abSubmit.disabled = true;
       fetch(submitUrl, {
         method: "POST",
