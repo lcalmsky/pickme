@@ -192,9 +192,11 @@ say the requester step timed out).
    is available.
 4. Wait. After a `notified:` line, check whether that notifier supports waiting — it prints
    `wait: supported` for `--probe`. If it does, run the same notifier with the same arguments
-   plus `--wait` using `run_in_background`; its last line is `replied: ...` (exit 0),
-   `timeout` (exit 3), or `error: ...` (exit 2). If it does not, ask the user to reply
-   "done" in the chat when they have pressed the button.
+   plus `--wait` using `run_in_background`; its last line is `replied: ...` or `clicked: ...`
+   (both exit 0), `timeout` (exit 3), or `error: ...` (exit 2). A button press on the DM counts
+   the same as a thread reply: either exit-0 line means the requester signalled, so read the db
+   document in step 5. If it does not support waiting, ask the user to reply "done" in the chat
+   when they have pressed the button.
 5. On wake, read the db document once with ArtifactData `get`: `url` is the published URL,
    `collection` is `pickme`, `doc_id` is `requester`, and `out_dir` is a scratch directory
    under the state directory. If the document is not there yet, say so and wait again.

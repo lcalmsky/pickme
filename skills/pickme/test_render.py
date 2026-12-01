@@ -1,11 +1,21 @@
+import base64
 import json
+import os
 import re
 import shutil
+import signal
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import urllib.parse
+import urllib.request
 from pathlib import Path
+
+CHROME = os.environ.get("CHROME") or "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 HERE = Path(__file__).resolve().parent
 RENDER = HERE / "render.py"
@@ -20,18 +30,17 @@ PAYLOAD_RE = re.compile(
 CUSTOM_REQUESTER_RE = re.compile(
     r'custom\s*&&\s*requesterPick\s*&&\s*requesterPick\.c\s*===\s*"x"')
 
-# 직접 입력 칸은 값 대신 "직접" 표지만 두고, 값은 비교 행 아래 .anote 줄로 내려 적는다
+# 직접 입력 칸은 값 대신 E 표지만 두고, 값은 비교 행 아래 .anote 줄로 내려 적는다
 CUSTOM_CELL_RE = re.compile(
-    r'class:\s*"ctext",\s*text:\s*pick\.c\s*===\s*"x"\s*\?\s*t\("customShort"\)\s*:\s*letterOf\(pick\.c\)')
+    r'class:\s*"ctext",\s*text:\s*pick\.c\s*===\s*"x"\s*\?\s*"E"\s*:\s*optionNo\(part,\s*pick\.c\)')
 
 ANOTE_RE = re.compile(
     r'class:\s*"anote"\s*\},\s*\[\s*\n\s*el\("span",\s*\{\s*text:\s*line\.head')
 
-# 결정권자 칸은 part 마다 요청자 일치를 자기 색과 모서리 기호로 직접 보여 준다
+# 결정권자 칸의 모서리 아이콘이 part 마다 요청자 일치를 자기 색으로 보여 준다
 CELL_MARK_CSS_RE = re.compile(
-    r'\.cell\.stamp\.same\s*\{[^}]*--ai[^}]*\}.*?'
-    r'\.cell\.stamp\.memo\s*\{[^}]*--req[^}]*\}.*?'
-    r'\.cell\.stamp\.diff\s*\{[^}]*--stamp[^}]*\}', re.S)
+    r'\.cmark\.same,\s*\.cmark\.memo\s*\{[^}]*--muted[^}]*\}.*?'
+    r'\.cmark\.diff\s*\{[^}]*--accent[^}]*\}', re.S)
 
 PICK_MARK_RE = re.compile(
     r'function\s+pickMark\(rp,\s*mine,\s*memoed\)\s*\{\s*\n'
@@ -46,6 +55,15 @@ SUMMARY_CSS_RE = re.compile(r'#apq-summary\s*\{([^}]*)\}')
 # 완료 강조 애니메이션은 CSS 애니메이션이어야 이 규칙이 실제로 막는다
 REDUCED_MOTION_RE = re.compile(
     r'@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{\s*\*\s*\{([^}]*)\}')
+
+STYLE_RE = re.compile(r"<style>(.*?)</style>", re.S)
+CSS_RULE_RE = re.compile(r"([^{}]+)\{([^{}]*)\}")
+DECORATIVE_RE = re.compile(r"\.(?:chip|badge|rationale|cell|cmark|dot)(?![-\w])")
+NONZERO_BORDER_RE = re.compile(r"(?:^|;)\s*border(?:-(?:top|right|bottom|left))?\s*:\s*([^;}]+)")
+BASE_CONTROL_RE = re.compile(r"^(?:input|textarea)(?:\[[^\]]*\])*$|^\.custom-input$")
+CONTROL_SUBJECT_RE = re.compile(r"^(?:input|textarea)(?![-\w])")
+CONTROL_STATE_RE = re.compile(r":(?:focus|focus-visible|hover|checked|disabled|placeholder)(?![-\w])")
+BACKGROUND_RE = re.compile(r"(?:^|;)\s*background(?:-color)?\s*:")
 
 DECRYPT_JS = """
 import { webcrypto as crypto } from "node:crypto";
@@ -220,16 +238,20 @@ class RenderTests(unittest.TestCase):
         payload, text = payload_of(out)
         self.assertEqual(payload["phase"], "decider")
         self.assertRegex(text, CELL_MARK_CSS_RE,
-                         "each agreement state needs its own cell.stamp color class")
+                         "each agreement state needs its own corner-icon color class")
         self.assertRegex(text, PICK_MARK_RE,
                          "the cell mark must be chosen from samePick and the decision memo")
         self.assertIn('var memoed = !!(state.memos[dec.id] && String(state.memos[dec.id]).trim());', text)
         self.assertIn('class: mark ? "acol marked" : "acol"', text)
-        # 상태 색은 칸 자체에 붙어야 한다. 래퍼에만 붙으면 칸 테두리는 늘 빨강으로 남는다
+        # 상태 색은 칸 자체에 붙어야 한다. 래퍼에만 붙으면 칸 색은 늘 같게 남는다
         self.assertIn("cell.classList.add(mark.cls);", text)
         self.assertIn("function markBadge(mark) {", text)
+        self.assertIn("return markIcon(mark.cls, mark.title);", text)
+        # 글자 기호(✓ ✎ ≠) 대신 원 안 SVG 아이콘을 쓴다
+        self.assertNotIn("glyph:", text)
         self.assertIn(".cmark {", text)
-        # 모서리 기호는 .cell 밖 래퍼에 붙는다(.cell 은 overflow: hidden)
+        # 아이콘은 .cell 안 모서리에 붙는다
+        self.assertIn(".cell .cmark { position: absolute;", text)
         self.assertIn(".acol.marked { position: relative; }", text)
         # 범례는 결정권자 단계에서만 기호 뜻을 한 줄 더한다
         self.assertIn('[["same", t("markLegendSame")], ["memo", t("markLegendMemo")], ["diff", t("markLegendDiff")]]', text)
@@ -432,70 +454,68 @@ class RenderTests(unittest.TestCase):
         self.assertIn('abCount.classList.toggle("ready", complete);', text)
         self.assertIn(".ab-count.ready {", text)
         ready = re.search(r'\.ab-count\.ready\s*\{([^}]*)\}', text)
-        self.assertIn("var(--ai)", ready.group(1), "완료 문구는 기존 토큰으로 강조한다")
-        # 미선택이 남았을 때와 다 골랐을 때의 버튼 강조가 갈린다
+        self.assertIn("var(--accent-ink)", ready.group(1), "완료 문구는 강조 글자 토큰으로 표시한다")
         # 전송 버튼이 있는 요청자 페이지에서는 복사 버튼이 주 버튼이 되지 않는다
-        self.assertIn('abBtn.classList.toggle("primary", complete && !submitMode);', text)
-        # 완료로 바뀌는 순간에만 한 번 알린다
-        self.assertIn("var completeSeen = null;", text)
-        self.assertIn("if (completeSeen === false && complete) {", text)
-        self.assertIn('toast(t(submitMode ? "toastAllPickedSubmit" : "toastAllPicked"));', text)
-        self.assertRegex(text, r'\.actionbar\.pulse\s+\.btn\s*\{[^}]*animation:\s*abpulse')
-        self.assertRegex(text, r'@keyframes abpulse\s*\{')
+        self.assertIn('if (!submitMode) {\n      abBtn.className = "btn primary";', text)
+        # 다 골랐다는 성공 알림은 결과 띠로 옮겼다. 여기서 토스트를 띄우지 않는다
+        self.assertNotIn("completeSeen", text)
+        self.assertNotIn('toast(t(submitMode ? "toastAllPickedSubmit" : "toastAllPicked"));', text)
         motion = REDUCED_MOTION_RE.search(text)
         self.assertIsNotNone(motion, "prefers-reduced-motion rule not found")
         self.assertIn("animation: none !important", motion.group(1))
 
-    def test_copy_toast_names_the_next_step_per_phase(self):
+    def test_copy_success_moves_to_the_result_band(self):
         out = self.tmp / "copy-flow.html"
         proc = run_render("render", str(EXAMPLE), "--out", str(out))
         self.assertEqual(proc.returncode, 0, proc.stderr)
         payload, text = payload_of(out)
         self.assertEqual(payload["phase"], "requester")
-        self.assertIn('toast(phase === "requester" ? t("toastCopiedRequester") : t("toastCopiedDecider"));', text)
-        self.assertIn('abBtn.textContent = t("copiedCheck");', text)
-        self.assertIn('abRevert = setTimeout(function () { abBtn.textContent = t("copyResult"); }, 2000);', text)
+        # 결정자 복사 성공은 토스트 대신 결과 띠·탭 제목·아래 줄을 바꾼다
+        self.assertIn('if (phase === "decider") { markCopied(); return; }', text)
+        self.assertIn('document.title = t("tabCopied") + " · " + baseTitle;', text)
+        self.assertIn('setBtnLabel(abBtn, t("copyAgain"));', text)
+        self.assertIn('abCount.textContent = tf("doneCopiedBar", { n: parts.length, time: time });', text)
+        # 요청자 쪽 복사는 띠 없이 버튼 글자만 잠깐 바뀐다
+        self.assertIn('setBtnLabel(abBtn, t("copied"));', text)
+        self.assertIn('abRevert = setTimeout(function () { setBtnLabel(abBtn, t("copyResult")); }, 2000);', text)
+        # 실패 토스트는 남긴다
         self.assertIn('toast(t("toastCopyManual"));', text)
 
-    def test_unselected_picks_ask_once_more_in_the_action_bar(self):
+    def test_unselected_primary_moves_to_the_first_unpicked(self):
         out = self.tmp / "guard.html"
         proc = run_render("render", str(EXAMPLE), "--out", str(out),
                           "--submit-url", "http://127.0.0.1:8123/tok/submit")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         _, text = payload_of(out)
 
-        # 미선택이 남은 채로 누르면 전송·복사하지 않고 확인 단계부터 연다
-        self.assertIn('if (unselectedCount() > 0 && !force) { openGuard("submit"); return; }', text)
-        self.assertIn('if (unselectedCount() > 0 && !force) { openGuard("copy"); return; }', text)
-        # 버튼 핸들러를 그대로 물리면 클릭 이벤트가 force 로 들어가 확인 단계를 건너뛴다
+        # 미선택이 남은 채로 주 버튼을 누르면 흔들지 않고 첫 미선택 항목으로 이동한다
+        self.assertIn('if (unselectedCount() > 0) { guideToUnselected(); return; }', text)
+        self.assertEqual(text.count('if (unselectedCount() > 0) { guideToUnselected(); return; }'), 2)
+        self.assertIn("cursor = -1;\n      gotoUnselected();", text)
+        self.assertIn("guardHighlight = true;\n      markUnselectedParts();", text)
+        self.assertIn("setCurrent(index, true);", text)
+        # 기존 확인 단계(그대로 보내기·복사)는 없앴다
+        self.assertNotIn("openGuard", text)
+        self.assertNotIn("showUnpicked", text)
+        self.assertNotIn("sendAnyway", text)
+        self.assertNotIn(".actionbar.shake", text)
+        self.assertNotIn("pinshake", text)
+
+        # 버튼 핸들러는 확인 단계를 거치지 않고 바로 동작을 부른다
         self.assertIn('abBtn.addEventListener("click", function () { copyText(); });', text)
         self.assertIn('if (abSubmit) abSubmit.addEventListener("click", function () { submitReply(); });', text)
-        self.assertIn('if (action === "submit") submitReply(true); else copyText(true);', text)
 
-        # 확인 상태의 문구와 버튼 둘
-        self.assertIn('abGuardText.textContent = tf("unselectedGuard", { n: guardCount });', text)
-        self.assertEqual(len(re.findall(r'text:\s*t\("showUnpicked"\)', text)), 1)
-        self.assertIn('abGuardGo.textContent = t(action === "submit" ? "sendAnyway" : "copyAnyway");', text)
-        self.assertIn('abGuardView.hidden = false;', text)
-        self.assertIn('abGuardGo.hidden = false;', text)
-        guard_css = re.search(r'\.ab-count\.guard\s*\{([^}]*)\}', text)
-        self.assertIsNotNone(guard_css, ".ab-count.guard rule not found")
-        self.assertIn("var(--req)", guard_css.group(1))
-        self.assertIn("font-weight: 700", guard_css.group(1))
-        # 바를 흔드는 것은 기존 pin shake 키프레임을 그대로 쓴다
-        self.assertRegex(text, r'\.actionbar\.shake\s*\{[^}]*animation:\s*pinshake')
-
-        # "미선택 항목 보기" 는 기존 이동 동작을 그대로 태우고, 미선택 항목에만 강조를 켠다
-        self.assertIn('guardHighlight = true;\n      markUnselectedParts();\n      cursor = -1;\n      gotoUnselected();', text)
+        # 미선택 항목에만 경고 테두리를 켠다
         self.assertIn('var guardHighlight = false;', text)
         self.assertIn('ui[x.part.id].anchor.classList.toggle("unsel", guardHighlight && !state.picks[x.part.id]);', text)
         self.assertIn("markUnselectedParts();", text)
         unsel_css = re.search(r'\.part\.unsel\s*\{([^}]*)\}', text)
         self.assertIsNotNone(unsel_css, ".part.unsel rule not found")
         self.assertIn("2px solid var(--req)", unsel_css.group(1))
+        self.assertIn("outline-offset: 4px", unsel_css.group(1))
 
-        # 확인 상태에서 선택이 바뀌면 평소 상태로 돌아가 다시 센다
-        self.assertIn('if (guardAction && unselected !== guardCount) closeGuard();', text)
+        # 미선택 수는 아래 줄에 경고로 남는다
+        self.assertIn('abWarn.textContent = unselected > 0 ? tf("unselectedShort", { n: unselected }) : "";', text)
 
     def test_submit_url_reaches_the_payload_and_the_bar(self):
         out = self.tmp / "local.html"
@@ -512,7 +532,10 @@ class RenderTests(unittest.TestCase):
         self.assertIn('headers: { "Content-Type": "text/plain" }', text)
         self.assertIn('body: buildText(),', text)
         self.assertIn('toast(t("toastSubmitFailed"));', text)
-        self.assertIn('abCount.textContent = t(remoteMode ? "remoteSubmittedMsg" : "submittedMsg");', text)
+        # 서버가 받았다고 답한 뒤에만 결과 띠·탭 제목·아래 줄이 바뀐다
+        self.assertIn("function completeSubmit() {", text)
+        self.assertIn('document.title = t("tabSent") + " · " + baseTitle;', text)
+        self.assertIn('tf("doneSubmittedBar", { time: time })', text)
         self.assertIn("abSubmit.disabled = true;", text)
         self.assertIn("abBtn.disabled = true;", text)
 
@@ -522,7 +545,7 @@ class RenderTests(unittest.TestCase):
                           "--submit-url", "http://127.0.0.1:8123/tok/submit")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         _, text = payload_of(out)
-        for key in ("footNote", "completeBar", "toastAllPicked"):
+        for key in ("footNote", "completeBar"):
             self.assertIn('t(submitMode ? "%sSubmit" : "%s")' % (key, key), text)
             # 두 언어 모두 전송 버튼 이름을 안내하고 복사를 말하지 않는다
             for lang, button in (("ko", "요청자 확인"), ("en", "Confirm as requester")):
@@ -580,6 +603,387 @@ class RenderTests(unittest.TestCase):
         bad = subprocess.run(["node", str(script), "0000"], input=body,
                              capture_output=True, text=True)
         self.assertNotEqual(bad.returncode, 0)
+
+
+class TemplateRuleTests(unittest.TestCase):
+    def setUp(self):
+        self.text = (HERE / "template.html").read_text(encoding="utf-8")
+        style = STYLE_RE.search(self.text)
+        self.assertIsNotNone(style, "template <style> not found")
+        self.css = re.sub(r"/\*.*?\*/", "", style.group(1), flags=re.S)
+
+    def rules(self):
+        return [(selector.strip(), body.strip()) for selector, body in CSS_RULE_RE.findall(self.css)]
+
+    def test_status_tokens_stay_out_of_decorative_parts(self):
+        for selector, body in self.rules():
+            if not DECORATIVE_RE.search(selector):
+                continue
+            for token in ("--ai", "--stamp", "--req"):
+                self.assertNotIn("var(%s)" % token, body,
+                                 "%s 색이 장식 부품에 쓰였다: %s" % (token, selector))
+
+    def test_borders_only_on_the_two_fixed_bars(self):
+        for selector, body in self.rules():
+            for value in NONZERO_BORDER_RE.findall(body):
+                value = value.strip()
+                if value == "none" or value.startswith("0"):
+                    continue
+                self.assertTrue(".actionbar" in selector or ".mobilebar" in selector,
+                                "테두리는 고정 줄에만 남긴다: %s { %s }" % (selector, value))
+
+    def test_input_and_textarea_rules_declare_a_border(self):
+        checked = 0
+        for selector, body in self.rules():
+            for part in selector.split(","):
+                part = part.strip()
+                subject = re.split(r"\s+|[>+~]", part)[-1]
+                subject = CONTROL_STATE_RE.sub("", subject)
+                if not (CONTROL_SUBJECT_RE.match(subject) or subject.startswith(".custom-input")):
+                    continue
+                if not (BACKGROUND_RE.search(body) or BASE_CONTROL_RE.match(part)):
+                    continue
+                checked += 1
+                self.assertRegex(body, r"(?:^|;)\s*border\s*:",
+                                 "input/textarea 규칙에 border 선언이 없다: %s" % part)
+        self.assertGreater(checked, 0, "input/textarea 규칙을 찾지 못했다")
+
+    def test_banned_keyframes_are_gone(self):
+        for name in ("pinshake", "apqflash", "abpulse", "stamppop"):
+            self.assertNotIn(name, self.text)
+
+    def test_pretendard_is_the_body_font(self):
+        self.assertIn("https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css", self.text)
+        self.assertRegex(self.css, r'--font-body:\s*"Pretendard Variable"')
+        self.assertNotIn("IBM Plex", self.text)
+
+    def test_completion_paths_are_wired(self):
+        for needle in (
+            "function completeSubmit() {",
+            "function markCopied() {",
+            "function markStale() {",
+            'document.title = t("tabSent") + " · " + baseTitle;',
+            'document.title = t("tabCopied") + " · " + baseTitle;',
+            "child.inert = true;",
+            'root.classList.add("is-done");',
+            'showBanner("no", t("doneStale"), "");',
+            'setFavicon("ok");',
+        ):
+            self.assertIn(needle, self.text)
+
+    def test_keyboard_dispatch_follows_the_rule_sheet(self):
+        for needle in (
+            "event.isComposing",
+            "event.keyCode === 229",
+            'event.code === "KeyK"',
+            'event.code === "KeyJ"',
+            "/^Digit([1-9])$/",
+            'event.code === "KeyE"',
+            'event.code === "KeyN"',
+            'event.code === "Escape"',
+            'event.code === "Slash" && event.shiftKey',
+            "function setCurrent(index, scroll) {",
+            "function toggleKeysheet(force) {",
+        ):
+            self.assertIn(needle, self.text)
+        # 여러 부분짜리 결정은 part 단위로 움직인다
+        self.assertIn("units.push({ part: x.part, dec: x.dec, anchor: entry.anchor, radios: entry.radios, custom: entry.custom });", self.text)
+
+    def test_touch_devices_keep_the_option_numbers(self):
+        touch = re.search(r"@media \(hover: none\)\s*\{([^}]*)\}", self.css)
+        self.assertIsNotNone(touch, "(hover: none) rule not found")
+        self.assertIn(".ab-keys, .btn .kbds { display: none !important;", touch.group(1))
+        self.assertNotIn(".key", touch.group(1))
+
+
+class DevToolsSession:
+    """Chrome DevTools Protocol 을 websocket-client 없이 최소 프레임으로 주고받는다."""
+
+    def __init__(self, url, timeout=20):
+        parsed = urllib.parse.urlparse(url)
+        self.sock = socket.create_connection((parsed.hostname, parsed.port), timeout=timeout)
+        self.sock.settimeout(timeout)
+        key = base64.b64encode(os.urandom(16)).decode()
+        path = parsed.path + ("?" + parsed.query if parsed.query else "")
+        request = (
+            "GET %s HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\n"
+            "Connection: Upgrade\r\nSec-WebSocket-Key: %s\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n"
+        ) % (path, parsed.hostname, parsed.port, key)
+        self.sock.sendall(request.encode("ascii"))
+        data = b""
+        while b"\r\n\r\n" not in data:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise RuntimeError("DevTools websocket handshake was closed")
+            data += chunk
+        head, self.buffer = data.split(b"\r\n\r\n", 1)
+        if b" 101 " not in head.split(b"\r\n")[0]:
+            raise RuntimeError("DevTools websocket handshake failed: %r" % head[:200])
+        self.next_id = 0
+
+    def _send_frame(self, opcode, payload):
+        mask = os.urandom(4)
+        masked = bytes(byte ^ mask[i % 4] for i, byte in enumerate(payload))
+        header = bytearray([0x80 | opcode])
+        length = len(payload)
+        if length < 126:
+            header.append(0x80 | length)
+        elif length < 65536:
+            header.append(0x80 | 126)
+            header += struct.pack("!H", length)
+        else:
+            header.append(0x80 | 127)
+            header += struct.pack("!Q", length)
+        self.sock.sendall(bytes(header) + mask + masked)
+
+    def _recv(self, size):
+        while len(self.buffer) < size:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise RuntimeError("DevTools websocket was closed")
+            self.buffer += chunk
+        out, self.buffer = self.buffer[:size], self.buffer[size:]
+        return out
+
+    def _recv_message(self):
+        message = b""
+        while True:
+            b1, b2 = self._recv(2)
+            final, opcode = b1 & 0x80, b1 & 0x0F
+            length = b2 & 0x7F
+            if length == 126:
+                length = struct.unpack("!H", self._recv(2))[0]
+            elif length == 127:
+                length = struct.unpack("!Q", self._recv(8))[0]
+            payload = self._recv(length)
+            if opcode == 0x9:
+                self._send_frame(0xA, payload)
+                continue
+            if opcode == 0x8:
+                raise RuntimeError("DevTools websocket was closed")
+            message += payload
+            if final:
+                return message.decode("utf-8")
+
+    def call(self, method, **params):
+        self.next_id += 1
+        message_id = self.next_id
+        self._send_frame(0x1, json.dumps({"id": message_id, "method": method, "params": params}).encode("utf-8"))
+        while True:
+            message = json.loads(self._recv_message())
+            if message.get("id") != message_id:
+                continue
+            if "error" in message:
+                raise RuntimeError("DevTools %s failed: %s" % (method, message["error"]))
+            return message.get("result", {})
+
+    def evaluate(self, expression):
+        result = self.call("Runtime.evaluate", expression=expression, returnByValue=True, awaitPromise=True)
+        if "exceptionDetails" in result:
+            raise RuntimeError("page script failed: %s" % json.dumps(result["exceptionDetails"], ensure_ascii=False)[:800])
+        return result.get("result", {}).get("value")
+
+    def close(self):
+        try:
+            self._send_frame(0x8, b"")
+        except Exception:
+            pass
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+
+
+def free_port():
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    return port
+
+
+class BrowserScenarioTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.chrome = None
+        self.session = None
+        self.addCleanup(self.stop_browser)
+
+    def stop_browser(self):
+        if self.session:
+            self.session.close()
+            self.session = None
+        if self.chrome and self.chrome.poll() is None:
+            try:
+                os.killpg(os.getpgid(self.chrome.pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if self.chrome:
+            try:
+                self.chrome.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.chrome.kill()
+                self.chrome.wait(timeout=5)
+            self.chrome = None
+
+    def js(self, expression):
+        return self.session.evaluate(expression)
+
+    def wait_for(self, expression, timeout=30):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                if self.js(expression):
+                    return
+            except Exception:
+                pass
+            time.sleep(0.1)
+        self.fail("페이지 상태가 %d초 안에 바뀌지 않았다: %s" % (timeout, expression))
+
+    def open_decider(self, requester_picks):
+        if not Path(CHROME).exists():
+            self.fail("Chrome 이 없어 브라우저 시나리오를 실행할 수 없다: %s" % CHROME)
+        data = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+        data["requester_picks"] = requester_picks
+        source = self.tmp / "scenario.json"
+        source.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        page = self.tmp / "scenario.html"
+        proc = run_render("render", str(source), "--out", str(page))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+        port = free_port()
+        args = [
+            CHROME, "--headless=new", "--disable-gpu", "--no-first-run",
+            "--no-default-browser-check", "--disable-background-networking",
+            "--user-data-dir=" + str(self.tmp / "profile"),
+            "--remote-debugging-port=%d" % port, "--window-size=1200,900",
+            page.resolve().as_uri(),
+        ]
+        self.chrome = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       start_new_session=True)
+        deadline = time.time() + 30
+        ws_url = None
+        while time.time() < deadline and not ws_url:
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:%d/json/list" % port, timeout=1) as response:
+                    for target in json.loads(response.read().decode("utf-8")):
+                        if target.get("type") == "page" and target.get("webSocketDebuggerUrl"):
+                            ws_url = target["webSocketDebuggerUrl"]
+                            break
+            except Exception:
+                pass
+            if not ws_url:
+                time.sleep(0.2)
+        if not ws_url:
+            self.fail("Chrome DevTools 엔드포인트가 30초 안에 뜨지 않았다")
+        self.session = DevToolsSession(ws_url)
+        self.wait_for("document.readyState === 'complete' && !!document.getElementById('apq-summary')")
+
+    def code_line(self):
+        return self.js("document.getElementById('apq-summary').textContent.split('\\n').pop()")
+
+    def enable_filter(self):
+        self.js("""
+          (function () {
+            var input = document.getElementById("apq-filter-rail");
+            input.checked = true;
+            input.dispatchEvent(new Event("change", { bubbles: true }));
+            return true;
+          })()
+        """)
+
+    def pick(self, radio_id):
+        self.js("""
+          (function () {
+            var radio = document.getElementById("%s");
+            radio.checked = true;
+            radio.dispatchEvent(new Event("change", { bubbles: true }));
+            return true;
+          })()
+        """ % radio_id)
+
+    def key(self, code, key):
+        self.js("document.dispatchEvent(new KeyboardEvent('keydown', { code: '%s', key: '%s', bubbles: true }))" % (code, key))
+
+    def hidden_parts(self):
+        return self.js("""
+          ["d1", "d2", "d3", "d3r"].map(function (id) {
+            return document.getElementById("apq-part-" + id).hidden;
+          })
+        """)
+
+    def test_decider_filter_keys_skip_hidden_parts(self):
+        self.open_decider({"d1": {"c": "a"}, "d2": {"c": "a"}, "d3": {"c": "a"}, "d3r": {"c": "b"}})
+        self.enable_filter()
+        self.assertEqual(self.hidden_parts(), [False, True, True, True])
+
+        # 필터가 켜진 채 d1 만 고르고 K·2 를 누르면, 숨은 d3 로 커서가 가면 안 된다
+        self.pick("apq-d1-a")
+        self.key("KeyK", "k")
+        self.key("Digit2", "2")
+        line = self.code_line()
+        self.assertNotIn("d2=", line)
+        self.assertNotIn("d3=", line)
+        self.assertNotIn("d3r=", line)
+        self.assertTrue(line.endswith("|d1=b"), line)
+
+    def test_decider_primary_turns_the_filter_off_and_shows_the_next_part(self):
+        self.open_decider({"d1": {"c": "a"}, "d2": {"c": "a"}, "d3": {"c": "a"}, "d3r": {"c": "b"}})
+        self.enable_filter()
+        self.pick("apq-d1-a")
+        self.js("document.querySelector('.actionbar .ab-right .btn').click()")
+        self.assertFalse(self.js("document.getElementById('apq-filter-rail').checked"))
+        self.assertFalse(self.js("document.getElementById('apq-filter-mobile').checked"))
+        self.assertEqual(self.hidden_parts(), [False, False, False, False])
+
+    def test_copy_success_scrolls_but_the_next_memo_input_does_not(self):
+        self.open_decider({"d1": {"c": "a"}, "d2": {"c": "a"}, "d3": {"c": "a"}, "d3r": {"c": "b"}})
+        self.js("""
+          (function () {
+            window.__scrolls = 0;
+            window.scrollTo = function () { window.__scrolls += 1; };
+            Object.defineProperty(navigator, "clipboard", {
+              configurable: true,
+              value: { writeText: function () { return Promise.resolve(); } },
+            });
+            ["apq-d1-a", "apq-d2-a", "apq-d3-a", "apq-d3r-a"].forEach(function (id) {
+              var radio = document.getElementById(id);
+              radio.checked = true;
+              radio.dispatchEvent(new Event("change", { bubbles: true }));
+            });
+            document.querySelector(".actionbar .ab-right .btn").click();
+            return true;
+          })()
+        """)
+        self.wait_for("!!document.querySelector('.done-banner.ok')")
+        self.assertGreaterEqual(self.js("window.__scrolls"), 1)
+
+        # 복사 뒤 메모를 처음 입력하면 결과가 오래됐다는 띠로 바뀌지만 화면은 튀지 않아야 한다
+        self.js("window.__scrolls = 0")
+        self.js("""
+          (function () {
+            var memo = document.querySelector("#apq-dec-d1 .memo textarea");
+            memo.value = "새 메모";
+            memo.dispatchEvent(new Event("input", { bubbles: true }));
+            return true;
+          })()
+        """)
+        self.wait_for("!!document.querySelector('.done-banner.no')")
+        self.assertEqual(self.js("window.__scrolls"), 0)
+
+    def test_text_entry_controls_hide_the_browser_default_border(self):
+        self.open_decider({"d1": {"c": "a"}, "d2": {"c": "a"}, "d3": {"c": "a"}, "d3r": {"c": "b"}})
+        styles = self.js("""
+          (function () {
+            return {
+              textarea: getComputedStyle(document.querySelector(".memo textarea")).borderTopStyle,
+              custom: getComputedStyle(document.querySelector(".custom-input")).borderTopStyle,
+            };
+          })()
+        """)
+        self.assertEqual(styles, {"textarea": "none", "custom": "none"})
 
 
 class ApplyTests(unittest.TestCase):
@@ -866,6 +1270,13 @@ class I18nTests(unittest.TestCase):
         for key, value in table["en"].items():
             self.assertFalse(any("가" <= char <= "힣" for char in value),
                              "en 문구에 한국어가 남아 있다: %s" % key)
+
+    def test_result_band_strings_exist_in_both_languages(self):
+        table = self.dictionary()
+        for key in ("tabSent", "tabCopied", "doneSent", "doneSentSub", "doneSubmittedBar",
+                    "doneCopied", "doneCopiedSub", "doneCopiedBar", "doneStale"):
+            self.assertIn(key, table["ko"])
+            self.assertIn(key, table["en"])
 
 
 if __name__ == "__main__":
