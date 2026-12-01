@@ -135,6 +135,8 @@ cp -r pickme/skills/pickme ~/.claude/skills/
 
 로컬 대기는 10분입니다(`--timeout 600`). 그 안에 아무도 누르지 않으면 같은 내용을 잠금 없는 요청자 확인 페이지 파일로 만들어 `notify.sh` 로 요청자에게 보냅니다. 알림기(`~/.config/pickme/notifiers`)는 그 파일을 메시지 스레드에 첨부하는 식으로 요청자에게 전하고, 페이지의 주 버튼은 전송 대신 `결과 복사` 입니다. 요청자는 복사한 결과를 파일을 받은 메시지 스레드에 붙여 넣고, 에이전트는 알림기의 `--wait` 로 답글 전문 파일을 받아 `render.py apply` 로 적용합니다. 답이 적용되면 알림기가 `--resolve` 로 원문 메시지에 완료 표시를 남깁니다. 알림기가 하나도 없으면 파일 경로를 채팅으로 알려 줍니다.
 
+<p align="center"><img src="docs/mobile.png" alt="휴대폰 폭에서 연 요청자 붙여 넣기 페이지와 위쪽 고정 바의 결과 복사 버튼" width="390"></p>
+
 ## 발행 경로
 
 공유 페이지를 올리는 순서는 **사용자 발행기 → Orca 아티팩트(`share` 가 허용할 때) → Claude 아티팩트(로컬 파일)** 입니다. 사내 공유 호스트처럼 이 저장소가 모르는 경로는 발행기 파일 하나로 끼워 넣습니다.
@@ -171,13 +173,14 @@ bash skills/pickme/test_deliver.sh
 bash skills/pickme/test_notify.sh
 ```
 
-예시 그림 여덟 장은 Chrome 을 설치한 환경에서 다음 명령으로 다시 만듭니다. 모든 그림은 2배율, 폭 2400px 로 찍고 README 에서 `width="800"` 으로 보여 줍니다.
+예시 그림 열 장은 Chrome 을 설치한 환경에서 다음 명령으로 다시 만듭니다. 모든 그림은 2배율로 찍고, 데스크톱 그림은 폭 2400px 를 README 에서 `width="800"` 으로, 모바일 그림은 폭 780px 를 `width="390"` 으로 보여 줍니다.
 
 ```bash
 python3 docs/capture.py requester && python3 docs/capture.py requester --lang en   # requester.png, requester.en.png
 python3 docs/capture.py decider && python3 docs/capture.py decider --lang en       # decider.png, decider.en.png
 python3 docs/capture.py designer && python3 docs/capture.py designer --lang en     # designer.png, designer.en.png
 python3 docs/capture.py dark && python3 docs/capture.py dark --lang en             # dark.png, dark.en.png
+python3 docs/capture.py mobile && python3 docs/capture.py mobile --lang en         # mobile.png, mobile.en.png
 ```
 
 ## 라이선스

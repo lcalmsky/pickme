@@ -135,6 +135,8 @@ The requester is the user on this machine, so that round does not go to a shared
 
 The local wait is 10 minutes (`--timeout 600`). If nobody presses the button in that time, the same content is rendered as a lock-free requester confirmation page file and sent to the requester with `notify.sh`. A notifier (`~/.config/pickme/notifiers`) sends that file to the requester — as an attachment in a message thread, for example — and the page's primary button copies the result instead of sending it. The requester pastes the copied result into the message thread they received the file in, and the agent receives the pasted text as a reply file through the notifier's `--wait`, then applies it with `render.py apply`. Once the reply is applied, the notifier's `--resolve` marks the original message done. With no notifier at all it gives the file path in the chat.
 
+<p align="center"><img src="docs/mobile.en.png" alt="The requester paste page at phone width, with the Copy result button in the top bar" width="390"></p>
+
 ## Publishing channels
 
 The shared page is published through the user's own publishers first, then an Orca artifact (when `share` allows it), then a Claude artifact (a local file). A path this repository does not know — an internal share host, say — is added with one publisher file.
@@ -171,16 +173,17 @@ bash skills/pickme/test_deliver.sh
 bash skills/pickme/test_notify.sh
 ```
 
-The eight example figures are captured with headless Chrome on a machine that has it:
+The ten example figures are captured with headless Chrome on a machine that has it:
 
 ```bash
 python3 docs/capture.py requester && python3 docs/capture.py requester --lang en   # requester.png, requester.en.png
 python3 docs/capture.py decider && python3 docs/capture.py decider --lang en       # decider.png, decider.en.png
 python3 docs/capture.py designer && python3 docs/capture.py designer --lang en     # designer.png, designer.en.png
 python3 docs/capture.py dark && python3 docs/capture.py dark --lang en             # dark.png, dark.en.png
+python3 docs/capture.py mobile && python3 docs/capture.py mobile --lang en         # mobile.png, mobile.en.png
 ```
 
-Every figure is captured at 2x and 2400px wide, and the README shows it at `width="800"`.
+Every figure is captured at 2x. Desktop figures are 2400px wide and the README shows them at `width="800"`; the mobile figures are 780px wide and shown at `width="390"`.
 
 ## License
 

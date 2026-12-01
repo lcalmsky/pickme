@@ -32,13 +32,14 @@ bash skills/pickme/test_notify.sh
 
 ## 예시 그림
 
-README 의 예시 그림은 `docs/demos` 의 데모 데이터를 렌더해 Chrome 헤드리스로 찍는다. 여덟 장을 모두 다시 만든다.
+README 의 예시 그림은 `docs/demos` 의 데모 데이터를 렌더해 Chrome 헤드리스로 찍는다. 열 장을 모두 다시 만든다.
 
 ```bash
 python3 docs/capture.py requester && python3 docs/capture.py requester --lang en   # requester.png, requester.en.png
 python3 docs/capture.py decider && python3 docs/capture.py decider --lang en       # decider.png, decider.en.png
 python3 docs/capture.py designer && python3 docs/capture.py designer --lang en     # designer.png, designer.en.png
 python3 docs/capture.py dark && python3 docs/capture.py dark --lang en             # dark.png, dark.en.png
+python3 docs/capture.py mobile && python3 docs/capture.py mobile --lang en         # mobile.png, mobile.en.png
 ```
 
 화면에 보이는 새 기능을 추가하면 그 기능이 그림에 드러나도록 데모 데이터나 캡처 스크립트를 고쳐 README 예시 그림에 반드시 넣는다.
