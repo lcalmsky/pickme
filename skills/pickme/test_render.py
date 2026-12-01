@@ -108,6 +108,42 @@ CUSTOM_REPLY = """[DEMO-12 회원가입 개편 결정 요청자 선택] 2026-10-
 선택 코드: apq|demo-signup-revamp|v1|requester|d1=b;d2=x(이메일 주소로 다시 받기);d3=a;d3r=b
 """
 
+# 메신저가 앞 공백을 지우고 엔티티로 돌려준 붙여 넣기
+UNINDENTED_MEMO_REPLY = """[DEMO-12 회원가입 개편 결정 요청자 선택] 2026-10-11
+1. 소셜 로그인을 첫 화면에 두는가 - 소셜 로그인을 위에 둔다 [AI 권장과 같음]
+메모: 첫 항목 메모
+2. 약관 동의를 어느 화면에 모으는가 - 가입 화면 하나에 모은다 [AI 권장과 같음]
+3. 가입 완료 문구와 실패 시 되돌리기 - 완료 문구: 가입을 마쳤어요 [AI 권장과 같음] / 실패 시 되돌리기: 남겨 두고 다시 시도하게 한다 [AI 권장과 같음]
+전체 메모: 전체 메모입니다
+선택 코드: apq|demo-signup-revamp|v1|requester|d1=b;d2=a;d3=a;d3r=b
+"""
+
+ENTITY_REPLY = """[DEMO-12 회원가입 개편 결정 요청자 선택] 2026-10-11
+1. 소셜 로그인을 첫 화면에 두는가 - 소셜 로그인을 위에 둔다 [AI 권장과 같음]
+2. 약관 동의를 어느 화면에 모으는가 - 직접 입력 [AI 권장과 같음]
+3. 가입 완료 문구와 실패 시 되돌리기 - 완료 문구: 가입을 마쳤어요 [AI 권장과 같음] / 실패 시 되돌리기: 남겨 두고 다시 시도하게 한다 [AI 권장과 같음]
+선택 코드: apq|demo-signup-revamp|v1|requester|d1=b;d2=x(A &amp; B);d3=a;d3r=b
+"""
+
+# 엔티티 모양이 섞인 정상 입력. 메신저를 거치지 않은 로컬 답도 같은 apply 로 들어온다
+AMPERSAND_URL_REPLY = """[DEMO-12 회원가입 개편 결정 요청자 선택] 2026-10-11
+1. 소셜 로그인을 첫 화면에 두는가 - 소셜 로그인을 위에 둔다 [AI 권장과 같음]
+  메모: https://x.example/p?a=1&not=2&para=3
+2. 약관 동의를 어느 화면에 모으는가 - 직접 입력 [AI 권장과 같음]
+3. 가입 완료 문구와 실패 시 되돌리기 - 완료 문구: 가입을 마쳤어요 [AI 권장과 같음] / 실패 시 되돌리기: 남겨 두고 다시 시도하게 한다 [AI 권장과 같음]
+선택 코드: apq|demo-signup-revamp|v1|requester|d1=b;d2=x(https://x.example/p?a=1&region=eu);d3=a;d3r=b
+"""
+
+# 선택 코드 줄 뒤에 붙인 말은 마지막 항목의 메모가 아니다
+TRAILING_TEXT_REPLY = """[DEMO-12 회원가입 개편 결정 요청자 선택] 2026-10-11
+1. 소셜 로그인을 첫 화면에 두는가 - 소셜 로그인을 위에 둔다 [AI 권장과 같음]
+2. 약관 동의를 어느 화면에 모으는가 - 가입 화면 하나에 모은다 [AI 권장과 같음]
+3. 가입 완료 문구와 실패 시 되돌리기 - 완료 문구: 가입을 마쳤어요 [AI 권장과 같음] / 실패 시 되돌리기: 남겨 두고 다시 시도하게 한다 [AI 권장과 같음]
+  메모: 진짜 메모
+선택 코드: apq|demo-signup-revamp|v1|requester|d1=b;d2=a;d3=a;d3r=b
+메모: 급해요 확인 부탁
+"""
+
 # 영어 페이지가 내는 복사 텍스트. render.py 의 머리말 정규식이 두 언어를 모두 받아야 한다
 EN_REPLY = """[DEMO-12 signup revamp decisions requester pick] 2026-10-11
 1. Should social login sit on the first screen - Put social login first [Same as the AI recommendation]
@@ -470,8 +506,8 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         payload, text = payload_of(out)
         self.assertEqual(payload["phase"], "requester")
-        # 결정자 복사 성공은 토스트 대신 결과 띠·탭 제목·아래 줄을 바꾼다
-        self.assertIn('if (phase === "decider") { markCopied(); return; }', text)
+        # 결정자 복사와 파일로 받은 요청자 복사는 토스트 대신 결과 띠·탭 제목·아래 줄을 바꾼다
+        self.assertIn('if (phase === "decider" || pasteMode) { markCopied(); return; }', text)
         self.assertIn('document.title = t("tabCopied") + " · " + baseTitle;', text)
         self.assertIn('setBtnLabel(abBtn, t("copyAgain"));', text)
         self.assertIn('abCount.textContent = tf("doneCopiedBar", { n: parts.length, time: time });', text)
@@ -571,6 +607,45 @@ class RenderTests(unittest.TestCase):
                           "--submit-url", "http://127.0.0.1:8123/tok/submit")
         self.assertEqual(proc.returncode, 2)
         self.assertIn("cannot be combined with --pin", proc.stderr)
+
+    def test_paste_render_is_an_unlocked_requester_page(self):
+        out = self.tmp / "page-requester-remote.html"
+        proc = run_render("render", str(EXAMPLE), "--out", str(out), "--paste")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("pin:", proc.stdout)
+        payload, text = payload_of(out)
+        self.assertIs(payload["locked"], False)
+        self.assertIs(payload["paste"], True)
+        self.assertEqual(payload["phase"], "requester")
+        self.assertIn("data", payload)
+        self.assertNotIn("salt", payload)
+
+    def test_paste_cannot_be_combined_with_the_other_modes(self):
+        for flags in (["--pin"], ["--pin-value", "1234"], ["--remote"],
+                      ["--submit-url", "http://127.0.0.1:8123/tok/submit"]):
+            with self.subTest(flags=flags):
+                proc = run_render("render", str(EXAMPLE), "--out", str(self.tmp / "paste.html"),
+                                  "--paste", *flags)
+                self.assertEqual(proc.returncode, 2, proc.stdout)
+                self.assertIn("--paste cannot be combined with", proc.stderr)
+
+    def test_paste_refuses_data_with_skip_requester(self):
+        data = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+        data["skip_requester"] = True
+        path = self.write("skip-requester.json", json.dumps(data, ensure_ascii=False))
+        proc = run_render("render", str(path), "--out", str(self.tmp / "paste.html"), "--paste")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("skip_requester", proc.stderr)
+        self.assertFalse((self.tmp / "paste.html").exists())
+
+    def test_paste_refuses_data_already_in_the_decider_phase(self):
+        data = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+        data["requester_picks"] = {"d1": {"c": "a"}}
+        path = self.write("with-picks.json", json.dumps(data, ensure_ascii=False))
+        proc = run_render("render", str(path), "--out", str(self.tmp / "paste.html"), "--paste")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("requester phase", proc.stderr)
+        self.assertFalse((self.tmp / "paste.html").exists())
 
     def test_requester_draft_keeps_requester_phase(self):
         data = json.loads(EXAMPLE.read_text(encoding="utf-8"))
@@ -842,23 +917,15 @@ class BrowserScenarioTests(unittest.TestCase):
             time.sleep(0.1)
         self.fail("페이지 상태가 %d초 안에 바뀌지 않았다: %s" % (timeout, expression))
 
-    def open_decider(self, requester_picks):
+    def open_html(self, page, width=1200, height=900):
         if not Path(CHROME).exists():
             self.fail("Chrome 이 없어 브라우저 시나리오를 실행할 수 없다: %s" % CHROME)
-        data = json.loads(EXAMPLE.read_text(encoding="utf-8"))
-        data["requester_picks"] = requester_picks
-        source = self.tmp / "scenario.json"
-        source.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        page = self.tmp / "scenario.html"
-        proc = run_render("render", str(source), "--out", str(page))
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-
         port = free_port()
         args = [
             CHROME, "--headless=new", "--disable-gpu", "--no-first-run",
             "--no-default-browser-check", "--disable-background-networking",
-            "--user-data-dir=" + str(self.tmp / "profile"),
-            "--remote-debugging-port=%d" % port, "--window-size=1200,900",
+            "--user-data-dir=" + tempfile.mkdtemp(prefix="profile-", dir=str(self.tmp)),
+            "--remote-debugging-port=%d" % port, "--window-size=%d,%d" % (width, height),
             page.resolve().as_uri(),
         ]
         self.chrome = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -879,7 +946,32 @@ class BrowserScenarioTests(unittest.TestCase):
         if not ws_url:
             self.fail("Chrome DevTools 엔드포인트가 30초 안에 뜨지 않았다")
         self.session = DevToolsSession(ws_url)
+        self.session.call("Emulation.setDeviceMetricsOverride", width=width, height=height,
+                          deviceScaleFactor=1, mobile=width < 1024)
         self.wait_for("document.readyState === 'complete' && !!document.getElementById('apq-summary')")
+
+    def open_decider(self, requester_picks, width=1200):
+        data = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+        data["requester_picks"] = requester_picks
+        source = self.tmp / "scenario.json"
+        source.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        page = self.tmp / "scenario.html"
+        proc = run_render("render", str(source), "--out", str(page))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.open_html(page, width=width)
+
+    def open_paste(self, width):
+        page = self.tmp / "paste.html"
+        proc = run_render("render", str(EXAMPLE), "--out", str(page), "--paste")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.open_html(page, width=width, height=800)
+
+    def open_submit(self, width):
+        page = self.tmp / "submit.html"
+        proc = run_render("render", str(EXAMPLE), "--out", str(page),
+                          "--submit-url", "http://127.0.0.1:8123/tok/submit")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.open_html(page, width=width, height=800)
 
     def code_line(self):
         return self.js("document.getElementById('apq-summary').textContent.split('\\n').pop()")
@@ -985,6 +1077,124 @@ class BrowserScenarioTests(unittest.TestCase):
         """)
         self.assertEqual(styles, {"textarea": "none", "custom": "none"})
 
+    def test_paste_page_on_mobile_puts_the_primary_in_the_top_bar(self):
+        self.open_paste(360)
+        self.assertEqual(self.js("window.innerWidth"), 360)
+        self.assertNotEqual(self.js(
+            "getComputedStyle(document.querySelector('.mobilebar .mbar-primary')).display"), "none")
+        self.assertGreater(self.js(
+            "document.querySelector('.mobilebar .mbar-primary').offsetHeight"), 0)
+        self.assertEqual(self.js(
+            "getComputedStyle(document.querySelector('.actionbar .btn.primary')).display"), "none")
+        self.assertLessEqual(self.js("document.documentElement.scrollWidth"),
+                             self.js("window.innerWidth"),
+                             "360px 폭에서 가로 스크롤이 생겼다")
+
+    def test_paste_top_button_copies_and_the_copied_text_applies(self):
+        self.open_paste(360)
+        self.js("""
+          (function () {
+            window.__copied = null;
+            Object.defineProperty(navigator, "clipboard", {
+              configurable: true,
+              value: { writeText: function (text) { window.__copied = text; return Promise.resolve(); } },
+            });
+            ["apq-d1-a", "apq-d2-a", "apq-d3-a", "apq-d3r-a"].forEach(function (id) {
+              var radio = document.getElementById(id);
+              radio.checked = true;
+              radio.dispatchEvent(new Event("change", { bubbles: true }));
+            });
+            document.querySelector(".mobilebar .mbar-primary").click();
+            return true;
+          })()
+        """)
+        self.wait_for("!!document.querySelector('.done-banner.ok')")
+        self.assertIn("결과를 받은 메시지 스레드에 붙여 넣어 주세요",
+                      self.js("document.querySelector('.done-banner .ds').textContent"))
+        copied = self.js("window.__copied")
+        self.assertIn("선택 코드: apq|demo-signup-revamp|v1|requester|", copied)
+        reply = self.tmp / "reply.txt"
+        reply.write_text(copied, encoding="utf-8")
+        decisions = self.tmp / "decisions.json"
+        decisions.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+        proc = subprocess.run([sys.executable, str(RENDER), "apply", str(decisions), str(reply)],
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("applied: requester picks=4", proc.stdout)
+
+    def test_paste_page_on_desktop_has_no_top_primary(self):
+        self.open_paste(1280)
+        self.assertEqual(self.js("getComputedStyle(document.querySelector('.mobilebar')).display"), "none")
+        self.assertEqual(self.js(
+            "getComputedStyle(document.querySelector('.mobilebar .mbar-primary')).display"), "none")
+
+    def test_decider_page_on_mobile_puts_the_primary_in_the_top_bar(self):
+        self.open_decider({"d1": {"c": "a"}, "d2": {"c": "a"}, "d3": {"c": "a"}, "d3r": {"c": "b"}},
+                          width=360)
+        self.assertEqual(self.js("window.innerWidth"), 360)
+        self.assertGreater(self.js(
+            "document.querySelector('.mobilebar .mbar-primary').offsetHeight"), 0)
+        self.assertEqual(self.js(
+            "getComputedStyle(document.querySelector('.actionbar .ab-right .btn.primary')).display"), "none")
+
+    def test_submit_top_button_sends_once_and_shows_progress(self):
+        self.open_submit(360)
+        self.js("""
+          (function () {
+            window.__fetchCalls = 0;
+            window.fetch = function () {
+              window.__fetchCalls += 1;
+              return new Promise(function () {});
+            };
+            ["apq-d1-a", "apq-d2-a", "apq-d3-a", "apq-d3r-a"].forEach(function (id) {
+              var radio = document.getElementById(id);
+              radio.checked = true;
+              radio.dispatchEvent(new Event("change", { bubbles: true }));
+            });
+            document.querySelector(".mobilebar .mbar-primary").click();
+            return true;
+          })()
+        """)
+        self.wait_for(
+            "document.querySelector('.mobilebar .mbar-primary').textContent === '보내는 중'")
+        self.assertEqual(self.js(
+            "document.querySelector('.actionbar .ab-right .btn.primary').firstChild.nodeValue"), "보내는 중")
+        self.assertEqual(self.js("window.__fetchCalls"), 1)
+
+    def test_top_primary_switches_at_the_desktop_breakpoint(self):
+        self.open_paste(1023)
+        self.assertEqual(self.js("window.innerWidth"), 1023)
+        self.assertGreater(self.js(
+            "document.querySelector('.mobilebar .mbar-primary').offsetHeight"), 0)
+        self.stop_browser()
+        self.open_paste(1024)
+        self.assertEqual(self.js("window.innerWidth"), 1024)
+        self.assertEqual(self.js(
+            "getComputedStyle(document.querySelector('.mobilebar .mbar-primary')).display"), "none")
+
+    def test_copy_top_label_follows_the_bottom_label(self):
+        self.open_paste(360)
+        self.js("""
+          (function () {
+            Object.defineProperty(navigator, "clipboard", {
+              configurable: true,
+              value: { writeText: function () { return Promise.resolve(); } },
+            });
+            ["apq-d1-a", "apq-d2-a", "apq-d3-a", "apq-d3r-a"].forEach(function (id) {
+              var radio = document.getElementById(id);
+              radio.checked = true;
+              radio.dispatchEvent(new Event("change", { bubbles: true }));
+            });
+            document.querySelector(".mobilebar .mbar-primary").click();
+            return true;
+          })()
+        """)
+        self.wait_for("!!document.querySelector('.done-banner.ok')")
+        self.assertEqual(self.js(
+            "document.querySelector('.mobilebar .mbar-primary').textContent"), "다시 복사")
+        self.assertEqual(self.js(
+            "document.querySelector('.actionbar .ab-right .btn.primary').firstChild.nodeValue"), "다시 복사")
+
 
 class ApplyTests(unittest.TestCase):
     def setUp(self):
@@ -1011,6 +1221,31 @@ class ApplyTests(unittest.TestCase):
                          {"d1": {"c": "b"}, "d2": {"c": "a"}, "d3": {"c": "a"}, "d3r": {"c": "b"}})
         self.assertEqual(data["requester_memos"], {"d1": "첫 화면에서 이탈이 많습니다"})
         self.assertEqual(data["requester_note"], "전체 메모입니다")
+
+    def test_apply_decodes_messenger_entities(self):
+        proc = self.apply(ENTITY_REPLY)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = self.read()
+        self.assertEqual(data["requester_picks"]["d2"], {"c": "x", "x": "A & B"})
+
+    def test_apply_reads_an_unindented_memo(self):
+        proc = self.apply(UNINDENTED_MEMO_REPLY)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = self.read()
+        self.assertEqual(data["requester_memos"], {"d1": "첫 항목 메모"})
+        self.assertEqual(data["requester_note"], "전체 메모입니다")
+
+    def test_apply_keeps_ampersands_that_are_not_messenger_entities(self):
+        proc = self.apply(AMPERSAND_URL_REPLY)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = self.read()
+        self.assertEqual(data["requester_picks"]["d2"], {"c": "x", "x": "https://x.example/p?a=1&region=eu"})
+        self.assertEqual(data["requester_memos"], {"d1": "https://x.example/p?a=1&not=2&para=3"})
+
+    def test_apply_ignores_lines_after_the_selection_code(self):
+        proc = self.apply(TRAILING_TEXT_REPLY)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.read()["requester_memos"], {"d3": "진짜 메모"})
 
     def test_apply_requester_drops_requester_draft(self):
         data = self.read()
@@ -1274,7 +1509,7 @@ class I18nTests(unittest.TestCase):
     def test_result_band_strings_exist_in_both_languages(self):
         table = self.dictionary()
         for key in ("tabSent", "tabCopied", "doneSent", "doneSentSub", "doneSubmittedBar",
-                    "doneCopied", "doneCopiedSub", "doneCopiedBar", "doneStale"):
+                    "doneCopied", "doneCopiedSub", "doneCopiedBar", "doneStale", "donePastedSub"):
             self.assertIn(key, table["ko"])
             self.assertIn(key, table["en"])
 

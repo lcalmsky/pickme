@@ -22,7 +22,7 @@ HTML_OPEN = '<html lang="ko">'
 CODE_LINE_RE = re.compile(r"^(?:선택 코드|Selection code):\s*(.*)$")
 PICK_RE = re.compile(r"^([A-Za-z0-9_]+)=([a-z])(?:\((.*)\))?$")
 ITEM_RE = re.compile(r"^\s*(\d+)\.\s")
-MEMO_RE = re.compile(r"^\s{2,}(?:메모|Memo):\s?(.*)$")
+MEMO_RE = re.compile(r"^\s*(?:메모|Memo):\s?(.*)$")
 NOTE_RE = re.compile(r"^(?:전체 메모|Overall memo):\s?(.*)$")
 VERSION_RE = re.compile(r"^v(\d+)$")
 
@@ -142,6 +142,12 @@ def cmd_render(args):
     # submit_url 은 요청자 단계를 로컬로 여는 잠금 없는 페이지 전용이다
     if args.submit_url and locked:
         fail("--submit-url cannot be combined with --pin")
+    if args.paste and (locked or args.remote or args.submit_url):
+        fail("--paste cannot be combined with --pin, --pin-value, --remote or --submit-url")
+    if args.paste and data.get("skip_requester"):
+        fail("--paste cannot render data with skip_requester")
+    if args.paste and phase != "requester":
+        fail("--paste requires the requester phase")
     if args.remote and not locked:
         fail("--remote requires --pin")
     if args.remote and args.submit_url:
@@ -170,6 +176,8 @@ def cmd_render(args):
         payload = {"locked": False, "phase": phase, "data": data}
         if args.submit_url:
             payload["submit_url"] = args.submit_url
+        if args.paste:
+            payload["paste"] = True
         title = (data.get("meta") or {}).get("title") or page_title
     payload["lang"] = lang
 
@@ -187,19 +195,19 @@ def parts_index(data):
     return index
 
 
-def parse_code(code):
+def read_code(code):
     fields = code.split("|")
     if len(fields) < 4 or fields[0] != CODE_PREFIX:
-        fail("bad selection code: %s" % code)
+        raise ValueError("bad selection code: %s" % code)
     version_match = VERSION_RE.match(fields[2])
     if not version_match:
-        fail("bad version in selection code: %s" % fields[2])
+        raise ValueError("bad version in selection code: %s" % fields[2])
     phase = fields[3]
     # Pages published before the phase was renamed still reply with "po".
     if phase == "po":
         phase = "decider"
     if phase not in ("requester", "decider"):
-        fail("bad phase in selection code: %s" % phase)
+        raise ValueError("bad phase in selection code: %s" % phase)
     picks = {}
     for chunk in (fields[4] if len(fields) > 4 else "").split(";"):
         chunk = chunk.strip()
@@ -207,13 +215,38 @@ def parse_code(code):
             continue
         match = PICK_RE.match(chunk)
         if not match:
-            fail("bad pick in selection code: %s" % chunk)
+            raise ValueError("bad pick in selection code: %s" % chunk)
         pick = {"c": match.group(2)}
         if match.group(3) is not None:
             pick["x"] = match.group(3)
         picks[match.group(1)] = pick
     return {"name": fields[1], "version": int(version_match.group(1)), "phase": phase, "picks": picks}
 
+
+
+def parse_code(code):
+    try:
+        return read_code(code)
+    except ValueError as error:
+        fail(str(error))
+
+
+# 메신저가 붙여 넣은 글의 & < > 를 바꿔 돌려주는 표기. 이것만 정확히 되돌린다
+MESSENGER_ENTITIES = (("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&"))
+
+
+def undo_messenger_entities(text):
+    for entity, char in MESSENGER_ENTITIES:
+        text = text.replace(entity, char)
+    return text
+
+
+def find_code_line(text):
+    for line in text.splitlines():
+        match = CODE_LINE_RE.match(line.strip())
+        if match:
+            return match.group(1).strip()
+    return None
 
 def validate_picks(picks, index):
     for part_id, pick in picks.items():
@@ -233,6 +266,8 @@ def parse_memos(text, data):
     memos = {}
     current = None
     for line in text.splitlines():
+        if CODE_LINE_RE.match(line.strip()):
+            break
         item = ITEM_RE.match(line)
         if item:
             position = int(item.group(1)) - 1
@@ -274,17 +309,15 @@ def option_label(part, pick, lang=LANGS[0]):
 def cmd_apply(args):
     data = read_json(args.data)
     text = Path(args.pasted).read_text(encoding="utf-8")
-
-    code = None
-    for line in text.splitlines():
-        match = CODE_LINE_RE.match(line.strip())
-        if match:
-            code = match.group(1).strip()
-            break
+    code = find_code_line(text)
     if not code:
         fail("no selection code line found")
-
-    parsed = parse_code(code)
+    try:
+        parsed = read_code(code)
+    except ValueError:
+        # 원문으로 읽히지 않을 때만 메신저 표기를 되돌려 한 번 더 읽는다
+        text = undo_messenger_entities(text)
+        parsed = parse_code(find_code_line(text))
     lang = lang_of(data)
     meta = data.get("meta") or {}
     if parsed["name"] != (meta.get("name") or ""):
@@ -403,6 +436,7 @@ def main(argv):
     render_parser.add_argument("--pin-value", default=None)
     render_parser.add_argument("--submit-url", default=None)
     render_parser.add_argument("--remote", action="store_true")
+    render_parser.add_argument("--paste", action="store_true")
     render_parser.set_defaults(func=cmd_render)
 
     apply_parser = sub.add_parser("apply")

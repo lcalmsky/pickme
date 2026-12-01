@@ -225,6 +225,11 @@
   .mbar-in { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
   .mbar-in .pbar { flex: 1 1 90px; min-width: 0; }
   .mbar-in .count { font-size: 13px; line-height: 19.5px; color: var(--muted); white-space: nowrap; }
+  .mbar-primary { display: none; flex: none; }
+  @media (max-width: 1023px) {
+    .mbar-primary { display: inline-flex; }
+    .actionbar .ab-right .btn.primary { display: none; }
+  }
 
   /* 하단 액션 바 */
   .actionbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; background: var(--surface); border-top: 1px solid var(--line);
@@ -314,6 +319,7 @@
   var submitUrl = typeof payload.submit_url === "string" ? payload.submit_url : "";
   // 원격 확인 페이지는 HTTP 대신 Claude 아티팩트 db 에 답을 쓴다
   var remoteMode = payload.remote === true;
+  var pasteMode = payload.paste === true;
 
   // 화면 문구는 이 사전 하나에 모은다. 구조 줄(복사 텍스트 머리말)은 render.py 의 정규식과 맞춰 둔다
   var I18N =   {
@@ -407,6 +413,7 @@
       "doneCopied": "결과를 복사했어요 · {time}",
       "doneCopiedSub": "요청한 {name} 님께 그대로 붙여 넣어 주세요",
       "doneCopiedSubPlain": "요청한 분께 그대로 붙여 넣어 주세요",
+      "donePastedSub": "결과를 받은 메시지 스레드에 붙여 넣어 주세요",
       "doneStale": "복사한 뒤 바꾼 게 있어요 · 다시 복사해 주세요",
       "doneCopiedBar": "{n}개 모두 고름 · {time} 복사함",
       "keysOpen": "키 목록",
@@ -509,6 +516,7 @@
       "doneCopied": "Copied the result · {time}",
       "doneCopiedSub": "Paste it as is for {name}",
       "doneCopiedSubPlain": "Paste it as is for the person who asked",
+      "donePastedSub": "Paste it into the message thread that sent you this page",
       "doneStale": "Changed after copying · copy again",
       "doneCopiedBar": "{n} all picked · copied {time}",
       "keysOpen": "Keyboard shortcuts",
@@ -913,6 +921,18 @@
     function setBtnLabel(button, text) {
       if (button.firstChild && button.firstChild.nodeType === 3) button.firstChild.nodeValue = text;
       else button.insertBefore(document.createTextNode(text), button.firstChild);
+      syncPrimary();
+    }
+
+    // 모바일 상단 버튼은 하단 주 버튼의 글자와 비활성 상태를 그대로 따라간다
+    function syncPrimary() {
+      if (!mPrimary) return;
+      var src = abSubmit || abBtn;
+      if (!src || !src.isConnected) { mPrimary.hidden = true; return; }
+      var label = src.firstChild && src.firstChild.nodeType === 3 ? src.firstChild.nodeValue : src.textContent;
+      mPrimary.hidden = false;
+      mPrimary.disabled = src.disabled;
+      if (mPrimary.textContent !== label) mPrimary.textContent = label;
     }
 
     function timeText() { return new Date().toTimeString().slice(0, 5); }
@@ -978,6 +998,7 @@
       actionbar.appendChild(el("div", { class: "ab-in" }, [
         el("div", { class: "ab-done" }, [el("b", { text: tf("doneSubmittedBar", { time: time }) })]),
       ]));
+      syncPrimary();
     }
 
     function markCopied() {
@@ -987,7 +1008,8 @@
       var time = timeText();
       document.title = t("tabCopied") + " · " + baseTitle;
       setFavicon("ok");
-      showBanner("ok", tf("doneCopied", { time: time }), meta.requester ? tf("doneCopiedSub", { name: meta.requester }) : t("doneCopiedSubPlain"), true);
+      var sub = pasteMode ? t("donePastedSub") : (meta.requester ? tf("doneCopiedSub", { name: meta.requester }) : t("doneCopiedSubPlain"));
+      showBanner("ok", tf("doneCopied", { time: time }), sub, true);
       setBtnLabel(abBtn, t("copyAgain"));
       abCount.classList.add("ready");
       abCount.textContent = tf("doneCopiedBar", { n: parts.length, time: time });
@@ -1006,7 +1028,7 @@
       if (submitted) return;
       if (unselectedCount() > 0) { guideToUnselected(); return; }
       function done() {
-        if (phase === "decider") { markCopied(); return; }
+        if (phase === "decider" || pasteMode) { markCopied(); return; }
         setBtnLabel(abBtn, t("copied"));
         if (abRevert) clearTimeout(abRevert);
         abRevert = setTimeout(function () { setBtnLabel(abBtn, t("copyResult")); }, 2000);
@@ -1241,6 +1263,7 @@
       markUnselectedParts();
       decisions.forEach(function (dec) { renderApproval(dec); renderDot(dec); });
       persist();
+      syncPrimary();
     }
 
     function setPick(partId, pick) {
@@ -1500,7 +1523,12 @@
 
     /* --- 상단 바(모바일) --- */
     var mNext = el("button", { type: "button", class: "btn ghost small", text: t("gotoUnselectedShort") });
-    var mbarIn = el("div", { class: "mbar-in" }, [mPbar, mCount, mNext]);
+    var mPrimary = el("button", { type: "button", class: "btn primary mbar-primary" });
+    mPrimary.addEventListener("click", function () {
+      var src = abSubmit || abBtn;
+      if (src) src.click();
+    });
+    var mbarIn = el("div", { class: "mbar-in" }, [mPbar, mCount, mNext, mPrimary]);
     var mbar = el("div", { class: "mobilebar" }, [mbarIn]);
 
     /* --- 필터 --- */

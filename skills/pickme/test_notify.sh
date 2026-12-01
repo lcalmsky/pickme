@@ -165,5 +165,22 @@ RC=$?
 expect_exit 2
 end_case
 
+start_case "10: --file is passed to the notifier and needs no pin"
+FILE="$STATE/page-requester-remote.html"
+: > "$CALL_LOG"
+( exec "$NOTIFY" --name "$NAME" --dir "$STATE" --file "$FILE" --role requester ) >"$OUT" 2>"$ERR"
+RC=$?
+expect_exit 0
+expect_stdout "notified: $PICKME_NOTIFIERS_DIR/10-first.sh slack-dm C123 1.0"
+expect_call "^first --name $NAME --dir $STATE --file $FILE --role requester$"
+end_case
+
+start_case "11: neither --url nor --file is a usage error"
+( exec "$NOTIFY" --name "$NAME" --dir "$STATE" --role requester ) >"$OUT" 2>"$ERR"
+RC=$?
+expect_exit 2
+expect_stderr_contains 'usage:'
+end_case
+
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 (( fail == 0 ))

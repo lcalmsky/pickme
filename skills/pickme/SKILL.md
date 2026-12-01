@@ -139,7 +139,7 @@ python3 <skill-dir>/serve.py --dir ~/.pickme/<name> --timeout 600
 to override it for one run), and prints `opened: <mode>` or `open-failed: <mode> <reason>`
 after the `serving:` line. Opening happens on a background thread, so that line can also come
 last, after `submitted:` or `timeout`. `--timeout 600` gives the local page ten minutes before
-it switches to the remote requester page below, so always pass it for this round.
+you send the requester a page file as described below, so always pass it for this round.
 In Claude Code start the command with
 `run_in_background`, give the user the `serving:` URL, and report an `open-failed:` reason in
 one line so the user can open the URL by hand. In Codex run the command in the foreground and
@@ -159,65 +159,60 @@ is in `<dir>/requester-reply.txt`: apply it and publish the decider phase right 
 #### When the local wait times out
 
 If it ends with `timeout` and exit 3 instead, nobody submitted locally within ten minutes.
-The requester's pre-pick is optional, but switch the same page to a remote confirmation page
-before giving up (Claude Code only; in Codex continue straight to the decider delivery and
-say the requester step timed out).
+The requester's pre-pick is optional, but send the same page to the requester as a file they
+open themselves before giving up (Claude Code only; in Codex continue straight to the decider
+delivery and say the requester step timed out).
 
-1. Render the locked remote page. Its PIN is kept in `<dir>/state.json` under
-   `requester_pin`, so rendering it again keeps the same PIN and URL:
+1. Render the lock-free requester page. It carries `paste: true`, so its primary button copies
+   the result instead of sending it:
 
    ```bash
    <skill-dir>/render.py render ~/.pickme/<name>/decisions.json \
-     --out ~/.pickme/<name>/page-requester-remote.html --pin --remote
+     --out ~/.pickme/<name>/page-requester-paste.html --paste
    ```
 
-   Read the `pin:` line from its output. The page is PIN-locked like a decider page, but it
-   opens on the requester phase with the copy button beside the send button.
-2. Publish `<dir>/page-requester-remote.html` with the Claude Code `Artifact` tool,
-   `capabilities: {"db": {}, "user": {}}` and icon `checklist`. Its send button writes the
-   reply to the artifact db document `pickme/requester`; on a screen without the db the
-   button is unavailable and the copy button is the way back. In Codex there is no Artifact
-   tool and no db: give the user the local path and the PIN and stop.
-3. Notify the requester with the published URL and the PIN:
+   `--paste` refuses `--pin`, `--pin-value`, `--remote` and `--submit-url`, and refuses data
+   with `skip_requester`.
+2. Send the file to the requester with a notifier:
 
    ```bash
-   <skill-dir>/notify.sh --name <name> --dir ~/.pickme/<name> --url <URL> --pin <PIN> --role requester
+   <skill-dir>/notify.sh --name <name> --dir ~/.pickme/<name> \
+     --file ~/.pickme/<name>/page-requester-paste.html --role requester
    ```
 
    Notifiers are executable files in `${PICKME_NOTIFIERS_DIR:-$HOME/.config/pickme/notifiers}`,
-   tried in filename order. A notifier that succeeds prints `notified: <where>` as its last
-   line, and `notify.sh` prints `notified: <notifier-file> <where>`; the rest are skipped
-   (`skip: <reason>` on stderr). When nothing notifies it prints `notify: none` and exits 3:
-   then tell the user the URL and PIN in the chat yourself, and use PushNotification when it
-   is available.
-4. Wait. After a `notified:` line, check whether that notifier supports waiting — it prints
-   `wait: supported` for `--probe`. If it does, run the same notifier with the same arguments
-   plus `--wait` using `run_in_background`; its last line is `replied: ...` or `clicked: ...`
-   (both exit 0), `timeout` (exit 3), or `error: ...` (exit 2). A button press on the DM counts
-   the same as a thread reply: either exit-0 line means the requester signalled, so read the db
-   document in step 5. If it does not support waiting, ask the user to reply "done" in the chat
-   when they have pressed the button.
-5. On wake, read the db document once with ArtifactData `get`: `url` is the published URL,
-   `collection` is `pickme`, `doc_id` is `requester`, and `out_dir` is a scratch directory
-   under the state directory. If the document is not there yet, say so and wait again.
-   When it is there, ingest it:
+   tried in filename order. `notify.sh` takes either `--url <URL> --pin <PIN>` or `--file
+   <path>`. A notifier receives the same arguments: with `--file <path>` it sends that file to
+   the requester — as an attachment in a message thread, for example — and prints `notified:
+   <where>` as its last line; the rest are skipped (`skip: <reason>` on stderr). `notify.sh`
+   prints `notified: <notifier-file> <where>`. When nothing notifies it prints `notify: none`
+   and exits 3: then give the user the file path in the chat yourself, and use
+   PushNotification when it is available.
+3. Wait. After a `notified:` line, probe that notifier with `--probe`. When it prints `wait:
+   supported`, run the same notifier with the same arguments plus `--wait` using
+   `run_in_background`. Its last line is `replied: ...` or `clicked: ...` (both exit 0),
+   `timeout` (exit 3), or `error: ...` (exit 2). On `replied:`, the line just above it is
+   `reply-file: <path>`, a file holding the requester's copied text. The notifier writes the
+   raw text, turning messenger markup — HTML entities and link syntax — back into the
+   original characters. Apply it:
 
    ```bash
-   <skill-dir>/render.py ingest ~/.pickme/<name>/decisions.json --body <fetched file>
+   <skill-dir>/render.py apply ~/.pickme/<name>/decisions.json <reply-file>
    ```
 
-   `ingest` accepts the stored `{body, version, submitted_at}` wrapper or a bare reply body,
-   refuses a version that does not match `meta.version`, and refuses when
-   `<dir>/requester-reply.txt` already exists. Then apply it and publish the decider phase:
-
-   ```bash
-   <skill-dir>/render.py apply ~/.pickme/<name>/decisions.json ~/.pickme/<name>/requester-reply.txt
-   ```
-
-6. If the wait ends with `timeout`, nobody answered. Continue to the decider delivery
-   without the requester pick and say so in the reply — the requester pre-pick is optional.
-   A pasted reply still works before publishing: apply it as in section 4, since both the
-   local and the remote page keep the copy button.
+   `apply` finds the `선택 코드:` (or `Selection code:`) line inside the pasted text. When it
+   exits 2 — no code line, a name mismatch, or a version mismatch — tell the user the reason
+   in one line and run `--wait` again. On `clicked:` there is no reply file, so run `--wait`
+   again too. If the notifier does not support waiting, ask the user to reply "done" in the
+   chat when they have pasted the result.
+4. When the reply applied and the notifier's `--probe` printed `resolve: supported`, run the
+   same notifier with the same arguments plus `--resolve done` to mark the original message
+   done. When the requester round is skipped and you move on without a reply (a timeout, for
+   example), run `--resolve returned` instead.
+5. Then publish the decider phase with `deliver.sh` below. If the wait ends with `timeout`,
+   nobody answered: continue to the decider delivery without the requester pick and say so in
+   the reply — the requester pre-pick is optional. A pasted reply still works before
+   publishing: apply it as in step 3, since the file page keeps the copy button.
 
 When the user does not want a requester round, add `"skip_requester": true` to the data first,
 and the publish below goes straight to the decider phase. That page is shared, so it is
@@ -321,11 +316,11 @@ user the page and the reply are different versions.
 |---|---|
 | `SKILL.md` | This procedure |
 | `template.html` | Page template; data is injected as JSON and rendered by JS |
-| `render.py` | `render`, `apply` and `ingest` subcommands; `--remote` renders the db-backed requester page |
+| `render.py` | `render`, `apply` and `ingest` subcommands; `--paste` renders the lock-free requester page, `--remote` the db-backed one |
 | `serve.py` | Opens the requester page on 127.0.0.1, opens it in a browser or an Orca tab, and writes the reply it submits |
 | `config.py` | `get`, `set` and `path` for the settings `/pickme setup` writes (`open`, `share`) |
 | `lock.mjs` | PBKDF2-SHA256 → AES-GCM-256 encryption of the data blob |
 | `deliver.sh` | Publish chain: user publishers → Orca artifact → Claude artifact |
-| `notify.sh` | Notifier chain for the remote requester page (URL + PIN) and its wait contract |
+| `notify.sh` | Notifier chain for the requester page (URL + PIN, or a file) and its wait/resolve contract |
 | `example.json` | Example data (a multi-part decision, a session origin, a custom-input decision) |
 | `test_render.py`, `test_serve.py`, `test_config.py`, `test_deliver.sh`, `test_notify.sh` | Unit tests and stubbed publish/notify-chain tests |
