@@ -24,6 +24,10 @@ EXAMPLE = HERE / "example.json"
 I18N_RE = re.compile(r"var I18N =.*?\n  \};", re.S)
 EN_EXAMPLE = HERE.parent.parent / "docs" / "demos" / "en" / "requester.json"
 
+# 요청자 선택이 AI 권장과 다른 부분을 남겨 비교 열·다른 항목 링크·두 줄 배지가 모두 그려지는 자료
+DIFF_PICKS = {"d1": {"c": "a"}, "d2": {"c": "x", "x": "이메일로 다시 받기"},
+              "d3": {"c": "a"}, "d3r": {"c": "a"}}
+
 PAYLOAD_RE = re.compile(
     r'<script type="application/json" id="apq-payload">(.*?)</script>', re.S)
 
@@ -790,6 +794,47 @@ class TemplateRuleTests(unittest.TestCase):
         self.assertIn(".ab-keys, .btn .kbds { display: none !important;", touch.group(1))
         self.assertNotIn(".key", touch.group(1))
 
+    def test_hover_rules_sit_inside_hover_media(self):
+        remaining = []
+        index = 0
+        pattern = re.compile(r"@media\s*\(hover\s*:\s*hover\)\s*\{")
+        while index < len(self.css):
+            match = pattern.match(self.css, index)
+            if not match:
+                remaining.append(self.css[index])
+                index += 1
+                continue
+            depth = 0
+            cursor = match.end() - 1
+            while cursor < len(self.css):
+                if self.css[cursor] == "{":
+                    depth += 1
+                elif self.css[cursor] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        cursor += 1
+                        break
+                cursor += 1
+            index = cursor
+        self.assertNotIn(":hover", "".join(remaining),
+                         "B3: 모든 :hover 규칙은 (hover:hover) 안에 있어야 한다")
+
+    def test_lock_screen_has_a_dynamic_viewport_height(self):
+        rule = re.search(r"\.lock \{([^}]*)\}", self.css)
+        self.assertIsNotNone(rule, ".lock rule not found")
+        body = rule.group(1)
+        self.assertIn("min-height: 100vh", body, "B6: 폴백 줄")
+        self.assertIn("min-height: 100dvh", body, "B6: dvh 줄")
+        self.assertLess(body.index("min-height: 100vh"), body.index("min-height: 100dvh"),
+                        "B6: 폴백이 먼저 온다")
+
+    def test_key_list_window_scrolls_inside_a_short_screen(self):
+        rule = re.search(r"\.keysheet-in \{([^}]*)\}", self.css)
+        self.assertIsNotNone(rule, ".keysheet-in rule not found")
+        body = rule.group(1)
+        self.assertIn("max-height: calc(100dvh - 32px)", body, "B7: 창 높이 상한")
+        self.assertIn("overflow-y: auto", body, "B7: 창 안 스크롤")
+
     def test_glass_tokens_match_the_shared_sheet(self):
         root = re.search(r":root\{([^}]*)\}", self.css)
         self.assertIsNotNone(root, ":root token block not found")
@@ -1177,7 +1222,7 @@ class BrowserScenarioTests(unittest.TestCase):
             time.sleep(0.1)
         self.fail("페이지 상태가 %d초 안에 바뀌지 않았다: %s" % (timeout, expression))
 
-    def open_html(self, page, width=1200, height=900, theme=None, touch=False):
+    def open_html(self, page, width=1200, height=900, theme=None, touch=False, features=None):
         if not Path(CHROME).exists():
             self.fail("Chrome 이 없어 브라우저 시나리오를 실행할 수 없다: %s" % CHROME)
         port = free_port()
@@ -1210,12 +1255,14 @@ class BrowserScenarioTests(unittest.TestCase):
                           deviceScaleFactor=1, mobile=width < 1024)
         if touch:
             self.session.call("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
-        if theme:
-            self.session.call("Emulation.setEmulatedMedia",
-                              features=[{"name": "prefers-color-scheme", "value": theme}])
+        # OS 모양과 상관없이 라이트에서 시작한다. 시스템 다크가 필요한 시험은 features 로 넘긴다
+        media = list(features or [])
+        if not any(item["name"] == "prefers-color-scheme" for item in media):
+            media.append({"name": "prefers-color-scheme", "value": theme or "light"})
+        self.session.call("Emulation.setEmulatedMedia", features=media)
         self.wait_for("document.readyState === 'complete' && !!document.getElementById('apq-summary')")
 
-    def open_decider(self, requester_picks, width=1200, touch=False):
+    def open_decider(self, requester_picks, width=1200, height=900, touch=False, theme=None, features=None):
         data = json.loads(EXAMPLE.read_text(encoding="utf-8"))
         data["requester_picks"] = requester_picks
         source = self.tmp / "scenario.json"
@@ -1223,7 +1270,7 @@ class BrowserScenarioTests(unittest.TestCase):
         page = self.tmp / "scenario.html"
         proc = run_render("render", str(source), "--out", str(page))
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.open_html(page, width=width, touch=touch)
+        self.open_html(page, width=width, height=height, touch=touch, theme=theme, features=features)
 
     def open_key_data(self):
         data = json.loads(EXAMPLE.read_text(encoding="utf-8"))
@@ -1810,6 +1857,278 @@ class BrowserScenarioTests(unittest.TestCase):
         self.assertGreater(self.js(
             "document.querySelector('.topbar h1.title').getBoundingClientRect().bottom"), 0)
 
+    def test_mobile_platform_rules_at_three_touch_sizes(self):
+        for width, height in ((320, 568), (375, 667), (667, 375)):
+            with self.subTest(size="%dx%d" % (width, height)):
+                self.stop_browser()
+                self.open_decider(DIFF_PICKS, width=width, height=height, touch=True)
+                self.assertTrue(self.js("matchMedia('(hover: none)').matches"),
+                                "(hover: none) 을 흉내 내지 못했다")
+                viewport = self.js("document.querySelector('meta[name=\"viewport\"]').content")
+                self.assertIn("width=device-width", viewport, "B1")
+                self.assertIn("initial-scale=1", viewport, "B1")
+                self.pick("apq-d2-x")
+                controls = self.js("""
+                  (function () {
+                    return [].slice.call(document.querySelectorAll('input[type="text"], textarea, select'))
+                      .filter(function (node) {
+                        var style = getComputedStyle(node);
+                        return style.display !== "none" && style.visibility !== "hidden"
+                          && node.getBoundingClientRect().width > 0;
+                      })
+                      .map(function (node) {
+                        return { name: node.id || node.className,
+                                 size: parseFloat(getComputedStyle(node).fontSize) };
+                      });
+                  })()
+                """)
+                self.assertTrue(controls, "입력 칸을 찾지 못했다")
+                for row in controls:
+                    self.assertGreaterEqual(row["size"], 16, "B5: %r" % row)
+                tiny = self.js("""
+                  (function () {
+                    var small = [];
+                    [].slice.call(document.body.querySelectorAll("*")).forEach(function (node) {
+                      if (node.closest("svg")) return;
+                      if (/^(SCRIPT|STYLE|TITLE|META|LINK)$/.test(node.tagName)) return;
+                      var style = getComputedStyle(node);
+                      if (style.display === "none" || style.visibility === "hidden") return;
+                      var hasText = [].slice.call(node.childNodes).some(function (child) {
+                        return child.nodeType === 3 && child.textContent.trim();
+                      });
+                      if (!hasText) return;
+                      var size = parseFloat(style.fontSize);
+                      if (size < 12) small.push((node.className || node.tagName) + " " + size + "px");
+                    });
+                    return small;
+                  })()
+                """)
+                self.assertEqual(tiny, [], "B9: 12px 미만 글자 %r" % tiny)
+                targets = self.js("""
+                  (function () {
+                    var rows = [];
+                    document.querySelectorAll("button, summary, label.opt, label.filter, .po-sum .links a")
+                      .forEach(function (node) {
+                        var style = getComputedStyle(node);
+                        var rect = node.getBoundingClientRect();
+                        if (style.display === "none" || style.visibility === "hidden"
+                            || !rect.width || !rect.height) return;
+                        rows.push({ what: (node.className || node.tagName) + " / "
+                                           + node.textContent.trim().slice(0, 12),
+                                    w: rect.width, h: rect.height });
+                      });
+                    return rows;
+                  })()
+                """)
+                self.assertTrue(targets, "누를 요소를 찾지 못했다")
+                for row in targets:
+                    self.assertGreaterEqual(row["w"], 44, "L4: %r" % row)
+                    self.assertGreaterEqual(row["h"], 44, "L4: %r" % row)
+                links = self.js("""
+                  (function () {
+                    var box = document.querySelector(".po-sum .links");
+                    if (!box) return null;
+                    var items = [].slice.call(box.querySelectorAll("a"));
+                    return { gap: parseFloat(getComputedStyle(box).rowGap),
+                             heights: items.map(function (item) {
+                               return item.getBoundingClientRect().height;
+                             }) };
+                  })()
+                """)
+                self.assertIsNotNone(links, "다른 항목 링크를 찾지 못했다")
+                self.assertGreaterEqual(links["gap"], 8, "P8: 링크 세로 간격")
+                for size in links["heights"]:
+                    self.assertGreaterEqual(size, 44, "L4: 링크 누름 높이")
+
+    def test_pinned_bar_keeps_one_row_under_80px(self):
+        self.open_decider(DIFF_PICKS, width=375, height=667, touch=True)
+        self.js("window.scrollTo(0, 1400)")
+        time.sleep(0.3)
+        measured = self.js("""
+          (function () {
+            var bar = document.querySelector(".topbar").getBoundingClientRect();
+            var mobile = document.querySelector(".mobilebar").getBoundingClientRect();
+            var pbar = document.querySelector(".mobilebar .pbar").getBoundingClientRect();
+            var count = document.querySelector(".mobilebar .count").getBoundingClientRect();
+            var next = document.querySelector(".mobilebar .btn.ghost").getBoundingClientRect();
+            var primary = document.querySelector(".mobilebar .mbar-primary").getBoundingClientRect();
+            return {
+              titleBottom: document.querySelector(".topbar h1.title").getBoundingClientRect().bottom,
+              barBottom: bar.bottom,
+              pbarTop: pbar.top, pbarHeight: pbar.height,
+              mobileTop: mobile.top,
+              rowAligned: Math.abs(count.top - next.top) < 30 && Math.abs(next.top - primary.top) < 30,
+              filterInBar: getComputedStyle(document.querySelector(".mobilebar .filter")).display,
+              flowDisplay: getComputedStyle(document.querySelector(".flow-filter")).display,
+              flowBeforeCards: document.querySelector(".flow-filter").nextElementSibling.tagName === "MAIN",
+              primaryRight: primary.right, innerWidth: window.innerWidth
+            };
+          })()
+        """)
+        self.assertLessEqual(measured["titleBottom"], 0.5, "L8: 제목 줄은 스크롤과 함께 올라간다")
+        self.assertLessEqual(measured["barBottom"], 80, "L8: 고정 띠는 80px 이하")
+        self.assertEqual(measured["pbarHeight"], 2, "L8: 진행 막대는 2px 선")
+        self.assertLessEqual(abs(measured["pbarTop"] - measured["mobileTop"]), 1,
+                             "L8: 진행 막대는 제출 줄 위쪽 가장자리")
+        self.assertTrue(measured["rowAligned"], "L8: 개수·미선택으로·주 버튼은 한 줄")
+        self.assertEqual(measured["filterInBar"], "none", "L8: 필터는 고정 띠에서 뺀다")
+        self.assertEqual(measured["flowDisplay"], "block", "L8: 필터는 본문 흐름에 둔다")
+        self.assertTrue(measured["flowBeforeCards"], "L8: 필터는 첫 카드 위에 둔다")
+        self.assertLessEqual(measured["primaryRight"], measured["innerWidth"] - 15.5,
+                             "L7: 주 버튼이 줄 끝까지 찬다")
+
+    def test_anchor_jump_lands_below_the_pinned_bar(self):
+        self.open_decider(DIFF_PICKS, width=375, height=667, touch=True)
+        self.js("location.hash = '#apq-part-d3'")
+        time.sleep(0.8)
+        measured = self.js("""
+          (function () {
+            var target = document.querySelector("#apq-part-d3");
+            return { targetTop: target.getBoundingClientRect().top,
+                     barBottom: document.querySelector(".topbar").getBoundingClientRect().bottom,
+                     margin: getComputedStyle(target).scrollMarginTop,
+                     pin: getComputedStyle(document.documentElement).getPropertyValue("--pin-h") };
+          })()
+        """)
+        self.assertGreaterEqual(measured["targetTop"], measured["barBottom"] - 0.5,
+                                "B8: 이동 대상이 고정 띠 뒤에 가린다: %r" % measured)
+        margin = float(measured["margin"].replace("px", ""))
+        self.assertGreaterEqual(margin, measured["barBottom"] + 11.5,
+                                "B8: scroll-margin-top 은 띠 높이 + 12")
+        self.stop_browser()
+        self.open_decider(DIFF_PICKS, width=768, height=1024, touch=True)
+        self.js("location.hash = '#apq-dec-d2'")
+        time.sleep(0.8)
+        measured = self.js("""
+          (function () {
+            var target = document.querySelector("#apq-dec-d2");
+            return { targetTop: target.getBoundingClientRect().top,
+                     barBottom: document.querySelector(".topbar").getBoundingClientRect().bottom,
+                     margin: getComputedStyle(target).scrollMarginTop };
+          })()
+        """)
+        self.assertGreaterEqual(measured["targetTop"], measured["barBottom"] - 0.5,
+                                "B8: 768px 에서도 카드가 띠 아래에 닿는다: %r" % measured)
+
+    def test_mobile_inputs_use_16px_and_desktop_keeps_15(self):
+        self.open_decider(DIFF_PICKS, width=375, height=667, touch=True)
+        self.pick("apq-d2-x")
+        self.assertEqual(self.js("getComputedStyle(document.getElementById('apq-note')).fontSize"), "16px")
+        self.assertEqual(self.js("getComputedStyle(document.querySelector('.custom-input')).fontSize"), "16px")
+        self.stop_browser()
+        self.open_decider(DIFF_PICKS, width=1023, height=768)
+        self.pick("apq-d2-x")
+        self.assertEqual(self.js("getComputedStyle(document.getElementById('apq-note')).fontSize"), "16px")
+        self.stop_browser()
+        self.open_decider(DIFF_PICKS, width=1440, height=900)
+        self.pick("apq-d2-x")
+        self.assertEqual(self.js("getComputedStyle(document.getElementById('apq-note')).fontSize"), "15px")
+        self.assertEqual(self.js("getComputedStyle(document.querySelector('.custom-input')).fontSize"), "15px")
+
+    def test_toast_opens_below_the_top_bar(self):
+        self.open_decider(DIFF_PICKS, width=375, height=667, touch=True)
+        self.js("""
+          (function () {
+            ["apq-d1-a", "apq-d2-a", "apq-d3-a", "apq-d3r-a"].forEach(function (id) {
+              var radio = document.getElementById(id);
+              radio.checked = true;
+              radio.dispatchEvent(new Event("change", { bubbles: true }));
+            });
+            Object.defineProperty(navigator, "clipboard", {
+              configurable: true,
+              value: { writeText: function () { return Promise.reject(new Error("denied")); } },
+            });
+            document.execCommand = function () { return false; };
+            document.querySelector(".mobilebar .mbar-primary").click();
+            return true;
+          })()
+        """)
+        self.wait_for("document.querySelector('.toast').classList.contains('show')")
+        measured = self.js("""
+          (function () {
+            var toast = document.querySelector(".toast").getBoundingClientRect();
+            return { top: toast.top, bottom: toast.bottom, width: toast.width,
+                     barBottom: document.querySelector(".topbar").getBoundingClientRect().bottom,
+                     vh: window.innerHeight, vw: window.innerWidth };
+          })()
+        """)
+        self.assertGreaterEqual(measured["top"], measured["barBottom"] - 0.5,
+                                "X8: 토스트는 상단 줄 아래에 뜬다: %r" % measured)
+        self.assertLessEqual(measured["bottom"], measured["vh"], "X8: 토스트는 화면 안에 있다")
+        self.assertLessEqual(measured["width"], measured["vw"] - 31.5, "B10: 토스트 폭")
+
+    def test_320_comparison_columns_stay_inside_the_card(self):
+        self.open_decider(DIFF_PICKS, width=320, height=568, touch=True)
+        measured = self.js("""
+          (function () {
+            var scrollWidth = document.documentElement.scrollWidth;
+            var clientWidth = document.documentElement.clientWidth;
+            var rows = [].slice.call(document.querySelectorAll(".cside")).map(function (side) {
+              var card = side.closest(".card").getBoundingClientRect();
+              return { sideRight: side.getBoundingClientRect().right,
+                       cardRight: card.right };
+            });
+            return { scrollWidth: scrollWidth, clientWidth: clientWidth, rows: rows };
+          })()
+        """)
+        self.assertLessEqual(measured["scrollWidth"], measured["clientWidth"], "B11: 가로 넘침")
+        for row in measured["rows"]:
+            self.assertLessEqual(row["sideRight"], row["cardRight"] - 19.5,
+                                 "B11: 비교 열이 카드 밖으로 나간다: %r" % row)
+
+    def test_key_list_fits_a_landscape_phone(self):
+        self.open_decider(DIFF_PICKS, width=667, height=375, touch=True)
+        self.js("document.dispatchEvent(new KeyboardEvent('keydown', "
+                "{ code: 'Slash', key: '?', shiftKey: true, bubbles: true }))")
+        self.wait_for("!!document.querySelector('.keysheet-in')")
+        measured = self.js("""
+          (function () {
+            var sheet = document.querySelector(".keysheet-in");
+            var rect = sheet.getBoundingClientRect();
+            return { top: rect.top, bottom: rect.bottom, height: rect.height,
+                     overflowY: getComputedStyle(sheet).overflowY,
+                     scrollHeight: sheet.scrollHeight, clientHeight: sheet.clientHeight,
+                     vh: window.innerHeight };
+          })()
+        """)
+        self.assertGreaterEqual(measured["top"], 0, "B7: 창이 화면 위로 넘친다")
+        self.assertLessEqual(measured["bottom"], measured["vh"], "B7: 창이 화면 아래로 넘친다")
+        self.assertEqual(measured["overflowY"], "auto", "B7: 창 안에서 스크롤한다")
+        self.assertGreaterEqual(measured["scrollHeight"], measured["clientHeight"])
+
+    def test_reduced_transparency_with_system_dark_is_opaque(self):
+        self.open_decider(
+            DIFF_PICKS, width=375, height=667, touch=True,
+            features=[{"name": "prefers-reduced-transparency", "value": "reduce"},
+                      {"name": "prefers-color-scheme", "value": "dark"}])
+        measured = self.js("""
+          (function () {
+            var root = getComputedStyle(document.documentElement);
+            return {
+              rt: matchMedia("(prefers-reduced-transparency: reduce)").matches,
+              dark: matchMedia("(prefers-color-scheme: dark)").matches,
+              theme: document.documentElement.dataset.theme || "",
+              glassHi: root.getPropertyValue("--glass-hi").trim(),
+              partHi: root.getPropertyValue("--part-hi").trim(),
+              head: getComputedStyle(document.querySelector(".doc-head")).backgroundImage,
+              opt: getComputedStyle(document.querySelector(".opt")).backgroundImage
+            };
+          })()
+        """)
+        self.assertTrue(measured["rt"], "reduced-transparency 를 흉내 내지 못했다")
+        self.assertTrue(measured["dark"], "시스템 다크를 흉내 내지 못했다")
+        self.assertEqual(measured["theme"], "", "테마를 고정하지 않은 시스템 다크여야 한다")
+        self.assertEqual(measured["glassHi"], "#1C1F28", "S10: 시스템 다크 유리는 불투명")
+        self.assertEqual(measured["partHi"], "#2A2B31", "S10: 시스템 다크 부품은 불투명")
+        self.assertIn("rgb(28, 31, 40)", measured["head"], "S10: 패널이 불투명해진다")
+        self.assertIn("rgb(42, 43, 49)", measured["opt"], "S10: 부품이 불투명해진다")
+
+    def test_requester_key_hint_names_the_key_list(self):
+        self.open_paste(1200)
+        hint = self.js("document.querySelector('.ab-keys').textContent")
+        self.assertIn("키 목록", hint, "K13: 요청자 단계에도 글자를 붙인다")
+        self.assertIn("?", hint)
+
     def test_touch_targets_are_at_least_44(self):
         self.open_decider({"d1": {"c": "a"}, "d2": {"c": "a"}, "d3": {"c": "a"}, "d3r": {"c": "b"}},
                           width=375, touch=True)
@@ -1876,14 +2195,16 @@ class BrowserScenarioTests(unittest.TestCase):
               (function () {
                 var node = document.querySelector(".toc .dot");
                 return { cls: node.className,
+                         width: getComputedStyle(node).width,
+                         height: getComputedStyle(node).height,
                          background: getComputedStyle(node).backgroundColor,
-                         shadow: getComputedStyle(node).boxShadow,
-                         after: getComputedStyle(node, "::after").boxShadow };
+                         shadow: getComputedStyle(node).boxShadow };
               })()
             """)
 
         left = dot()
         self.assertEqual(left["cls"], "dot")
+        self.assertEqual((left["width"], left["height"]), ("8px", "8px"), "C12: 상태 점은 8px")
         self.assertIn("rgb(78, 89, 104)", left["shadow"], "C12: 남은 항목은 --muted 링")
         self.pick("apq-d1-a")
         time.sleep(0.1)
@@ -1894,8 +2215,8 @@ class BrowserScenarioTests(unittest.TestCase):
         time.sleep(0.1)
         stamp = dot()
         self.assertEqual(stamp["cls"], "dot stamp")
-        self.assertIn("rgb(245, 158, 11)", stamp["shadow"], "C12: 다른 항목은 --dot-now")
-        self.assertIn("rgb(245, 158, 11)", stamp["after"], "C12: 가운데 점도 --dot-now")
+        self.assertEqual(stamp["background"], "rgb(245, 158, 11)", "C12: 다른 항목은 --dot-now 채운 점")
+        self.assertEqual(stamp["shadow"], "none", "C12: 채운 점에는 링을 더하지 않는다")
 
     def test_hex_values_render_as_swatch_chips(self):
         data = json.loads(EXAMPLE.read_text(encoding="utf-8"))
