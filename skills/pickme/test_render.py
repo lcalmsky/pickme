@@ -56,6 +56,27 @@ SUMMARY_CSS_RE = re.compile(r'#apq-summary\s*\{([^}]*)\}')
 REDUCED_MOTION_RE = re.compile(
     r'@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{\s*\*\s*\{([^}]*)\}')
 
+# C10: 글자를 투명하게 하고 그 뒤 실제 픽셀의 최악 대비를 잰다
+PIXEL_CONTRAST_JS = """
+window.__worstContrast = async function (b64, x, y, w, h, rgb) {
+  const bm = await createImageBitmap(await (await fetch('data:image/png;base64,' + b64)).blob());
+  const cv = new OffscreenCanvas(bm.width, bm.height);
+  const cx = cv.getContext('2d');
+  cx.drawImage(bm, 0, 0);
+  const data = cx.getImageData(Math.max(0, x), Math.max(0, y), w, h).data;
+  const lum = c => { const f = v => { v /= 255; return v <= .03928 ? v / 12.92 : Math.pow((v + .055) / 1.055, 2.4); };
+    return .2126 * f(c[0]) + .7152 * f(c[1]) + .0722 * f(c[2]); };
+  const cr = (a, b) => { const p = lum(a), q = lum(b); return (Math.max(p, q) + .05) / (Math.min(p, q) + .05); };
+  let worst = 99;
+  for (let i = 0; i < data.length; i += 4 * 37) {
+    const c = [data[i], data[i + 1], data[i + 2]];
+    const v = cr(rgb, c);
+    if (v < worst) worst = v;
+  }
+  return worst;
+};
+"""
+
 STYLE_RE = re.compile(r"<style>(.*?)</style>", re.S)
 CSS_RULE_RE = re.compile(r"([^{}]+)\{([^{}]*)\}")
 DECORATIVE_RE = re.compile(r"\.(?:chip|badge|rationale|cell|cmark|dot)(?![-\w])")
@@ -752,8 +773,7 @@ class TemplateRuleTests(unittest.TestCase):
             "event.keyCode === 229",
             'event.code === "KeyK"',
             'event.code === "KeyJ"',
-            "/^Digit([1-9])$/",
-            'event.code === "KeyE"',
+            "/^Digit([0-9])$/",
             'event.code === "KeyN"',
             'event.code === "Escape"',
             'event.code === "Slash" && event.shiftKey',
@@ -769,6 +789,246 @@ class TemplateRuleTests(unittest.TestCase):
         self.assertIsNotNone(touch, "(hover: none) rule not found")
         self.assertIn(".ab-keys, .btn .kbds { display: none !important;", touch.group(1))
         self.assertNotIn(".key", touch.group(1))
+
+    def test_glass_tokens_match_the_shared_sheet(self):
+        root = re.search(r":root\{([^}]*)\}", self.css)
+        self.assertIsNotNone(root, ":root token block not found")
+        tokens = dict(re.findall(r"(--[a-z0-9-]+):([^;]+);", root.group(1)))
+        for name, value in (
+            ("--bg", "#EDF1F7"), ("--glow-1", "#5C9CFF"), ("--glow-2", "#B9D4FF"), ("--glow-3", "#2B74E6"),
+            ("--ink", "#191F28"), ("--body", "#333D4B"), ("--muted", "#4E5968"),
+            ("--accent", "#191F28"), ("--accent-ink", "#191F28"), ("--accent-fill", "#191F28"),
+            ("--accent-soft", "rgba(25,31,40,.08)"),
+            ("--req", "#A63F00"), ("--err", "#B00E28"), ("--ok", "#0A7F5A"),
+            ("--dot-done", "#10B981"), ("--dot-now", "#F59E0B"), ("--dot-side", "#8B5CF6"),
+            ("--dot-blocked", "#EF4444"),
+            ("--glass-hi", "rgba(255,255,255,.72)"), ("--glass-lo", "rgba(255,255,255,.50)"),
+            ("--part-hi", "rgba(255,255,255,.66)"), ("--part-lo", "rgba(255,255,255,.30)"),
+            ("--hover-hi", "rgba(255,255,255,.86)"), ("--hover-lo", "rgba(255,255,255,.56)"),
+            ("--sel-hi", "rgba(255,255,255,.98)"), ("--sel-lo", "rgba(255,255,255,.86)"),
+            ("--now-hi", "rgba(255,255,255,.82)"), ("--now-lo", "rgba(255,255,255,.62)"),
+            ("--pri-hi", "rgba(51,61,75,.96)"), ("--pri-lo", "rgba(25,31,40,.96)"),
+            ("--on-pri", "#FFFFFF"),
+            ("--edge", "rgba(255,255,255,.8)"), ("--edge-top", "#FFFFFF"),
+            ("--line", "rgba(25,31,40,.12)"),
+            ("--shadow", "0 20px 50px rgba(25,31,40,.10)"),
+            ("--part-shadow", "0 2px 10px rgba(25,31,40,.06)"),
+            ("--sel-shadow", "0 12px 28px rgba(25,31,40,.16)"),
+            ("--now-shadow", "0 28px 60px rgba(25,31,40,.18)"),
+            ("--pri-shadow", "0 8px 22px rgba(25,31,40,.22)"),
+            ("--kbd-line", "rgba(25,31,40,.14)"), ("--tint", "rgba(255,255,255,0)"),
+            ("--bar-tint", "rgba(255,255,255,.35)"), ("--blur", "22px"),
+        ):
+            self.assertEqual(tokens.get(name), value, "라이트 토큰 %s" % name)
+        dark = re.search(r':root\[data-theme="dark"\]\{([^}]*)\}', self.css)
+        self.assertIsNotNone(dark, "dark token block not found")
+        dark_tokens = dict(re.findall(r"(--[a-z0-9-]+):([^;]+);", dark.group(1)))
+        for name, value in (
+            ("--bg", "#0A0D14"), ("--glow-1", "#1D56C4"), ("--glow-2", "#0F2A5E"), ("--glow-3", "#3C82F0"),
+            ("--ink", "#FFFFFF"), ("--body", "#C9CDD4"), ("--muted", "#A3A8B2"),
+            ("--accent", "#FFFFFF"), ("--accent-ink", "#FFFFFF"), ("--accent-fill", "#FFFFFF"),
+            ("--accent-soft", "rgba(255,255,255,.1)"),
+            ("--req", "#FFBB2F"), ("--err", "#FF8A94"), ("--ok", "#4ADE9F"),
+            ("--dot-done", "#34D399"), ("--dot-now", "#FBBF24"), ("--dot-side", "#A78BFA"),
+            ("--dot-blocked", "#F87171"),
+            ("--glass-hi", "rgba(255,255,255,.12)"), ("--glass-lo", "rgba(255,255,255,.04)"),
+            ("--part-hi", "rgba(255,255,255,.10)"), ("--part-lo", "rgba(255,255,255,.03)"),
+            ("--hover-hi", "rgba(255,255,255,.14)"), ("--hover-lo", "rgba(255,255,255,.06)"),
+            ("--sel-hi", "rgba(255,255,255,.16)"), ("--sel-lo", "rgba(255,255,255,.08)"),
+            ("--now-hi", "rgba(255,255,255,.14)"), ("--now-lo", "rgba(255,255,255,.06)"),
+            ("--pri-hi", "rgba(255,255,255,.96)"), ("--pri-lo", "rgba(225,228,234,.92)"),
+            ("--on-pri", "#191F28"),
+            ("--edge", "rgba(255,255,255,.14)"), ("--edge-top", "rgba(255,255,255,.3)"),
+            ("--line", "rgba(255,255,255,.12)"),
+            ("--shadow", "0 20px 50px rgba(0,0,0,.5)"),
+            ("--part-shadow", "0 2px 10px rgba(0,0,0,.25)"),
+            ("--sel-shadow", "0 12px 28px rgba(0,0,0,.45)"),
+            ("--now-shadow", "0 28px 60px rgba(0,0,0,.55)"),
+            ("--pri-shadow", "0 8px 22px rgba(0,0,0,.4)"),
+            ("--kbd-line", "rgba(255,255,255,.2)"), ("--tint", "rgba(0,0,0,.60)"),
+            ("--bar-tint", "rgba(0,0,0,.6)"),
+        ):
+            self.assertEqual(dark_tokens.get(name), value, "다크 토큰 %s" % name)
+
+    def test_no_left_strip_and_no_transition_all(self):
+        self.assertIsNone(re.search(r"border-left\s*:", self.css), "S11 은 왼쪽 띠를 금지한다")
+        self.assertIsNone(re.search(r"transition\s*:\s*all\b", self.css), "A1 은 transition: all 을 금지한다")
+
+    def test_theme_button_and_cookie(self):
+        self.assertIn('class: "theme glass-bar"', self.text)
+        self.assertIn('document.cookie = "html-theme=" + next + "; path=/; max-age=31536000; SameSite=Lax"', self.text)
+        self.assertIn("localStorage.getItem('html-theme')", self.text)
+        self.assertIn("localStorage.setItem(\"html-theme\", next)", self.text)
+        self.assertIn('setAttribute("aria-label", isDark() ? t("themeToLight") : t("themeToDark"))', self.text)
+        self.assertIn('event.code === "KeyT"', self.text)
+        self.assertRegex(self.css, r"\.theme\s*\{[^}]*width:\s*40px;[^}]*height:\s*40px")
+        self.assertIn(".theme { width: 44px; height: 44px; }", self.css)
+
+    def test_submit_sits_in_the_top_bar_up_to_1023(self):
+        self.assertRegex(self.css, r"\.topbar\s*\{[^}]*position:\s*sticky")
+        self.assertIn(".actionbar { display: none; }", self.css)
+        self.assertIn(".mbar-primary { display: inline-flex; height: 48px; }", self.css)
+        self.assertIn('el("header", { class: "topbar glass-bar" }, [titleBlock, themeButton(), mbar])', self.text)
+        self.assertIn('el("div", { class: "actionbar glass-bar" }', self.text)
+
+    def test_contrast_on_the_panel_over_the_brightest_glow(self):
+        root = dict(re.findall(r"(--[a-z0-9-]+):([^;]+);", re.search(r":root\{([^}]*)\}", self.css).group(1)))
+        dark = dict(re.findall(r"(--[a-z0-9-]+):([^;]+);",
+                               re.search(r':root\[data-theme="dark"\]\{([^}]*)\}', self.css).group(1)))
+
+        def rgb(value):
+            value = value.strip()
+            if value.startswith("#"):
+                value = value[1:]
+                return tuple(int(value[i:i + 2], 16) for i in (0, 2, 4))
+            nums = [float(n) for n in re.findall(r"[0-9.]+", value)[:3]]
+            alpha = float(re.findall(r"[0-9.]+", value)[3])
+            return tuple(nums), alpha
+
+        def channel(value):
+            value = value / 255
+            return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+
+        def luminance(color):
+            return 0.2126 * channel(color[0]) + 0.7152 * channel(color[1]) + 0.0722 * channel(color[2])
+
+        def ratio(fg, bg):
+            a, b = luminance(fg), luminance(bg)
+            if a < b:
+                a, b = b, a
+            return (a + 0.05) / (b + 0.05)
+
+        # 패널이 놓이는 영역에서 가장 센 glow 가 --bg 와 절반씩 섞여 깔린 경우를 바탕으로 본다
+        def backdrop(tokens):
+            bg = rgb(tokens["--bg"])
+            glow = rgb(tokens["--glow-1"])
+            return tuple((bg[i] + glow[i]) / 2 for i in range(3))
+
+        def panel(tokens):
+            glass, alpha = rgb(tokens["--glass-hi"])
+            tint, talpha = rgb(tokens["--tint"])
+            base = tuple(tint[i] * talpha + backdrop(tokens)[i] * (1 - talpha) for i in range(3))
+            return tuple(glass[i] * alpha + base[i] * (1 - alpha) for i in range(3))
+
+        def primary_ratio(tokens):
+            pri, palpha = rgb(tokens["--pri-lo"])
+            base = backdrop(tokens)
+            surface = tuple(pri[i] * palpha + base[i] * (1 - palpha) for i in range(3))
+            return ratio(rgb(tokens["--on-pri"]), surface)
+
+        def check(tokens, expected):
+            surface = panel(tokens)
+            for name, value, floor in (("--body", expected[0], 4.5), ("--muted", expected[1], 3.0),
+                                       ("--accent-ink", expected[2], 4.5)):
+                measured = ratio(rgb(tokens[name]), surface)
+                self.assertGreaterEqual(measured, floor, "%s 대비 %.2f" % (name, measured))
+                self.assertAlmostEqual(measured, value, places=2, msg="%s 대비" % name)
+
+        check(root, (9.50, 6.15, 14.31))
+        check(dark, (8.29, 5.54, 13.22))
+        self.assertGreaterEqual(primary_ratio(root), 4.5)
+        self.assertAlmostEqual(primary_ratio(root), 15.29, places=2)
+        self.assertGreaterEqual(primary_ratio(dark), 4.5)
+        self.assertAlmostEqual(primary_ratio(dark), 11.33, places=2)
+
+    def test_backdrop_glow_is_one_blue_family(self):
+        backdrop = re.search(r"\.backdrop\s*\{([^}]*)\}", self.css)
+        self.assertIsNotNone(backdrop, ".backdrop rule not found")
+        body = backdrop.group(1)
+        self.assertNotIn("#", body, "배경 glow 는 색 리터럴이 아니라 토큰만 쓴다")
+        self.assertNotIn("rgb(", body, "배경 glow 는 색 리터럴이 아니라 토큰만 쓴다")
+        self.assertEqual(re.findall(r"var\((--glow-[0-9])\)", body),
+                         ["--glow-1", "--glow-3", "--glow-1", "--glow-2"],
+                         "배경은 블루 glow 네 자리만 쓴다")
+
+        def hue(value):
+            value = value.lstrip("#")
+            r, g, b = (int(value[i:i + 2], 16) for i in (0, 2, 4))
+            high, low = max(r, g, b), min(r, g, b)
+            delta = high - low
+            if delta == 0:
+                return 0
+            if high == b:
+                return 60 * (4 + (r - g) / delta)
+            if high == g:
+                return 60 * (2 + (b - r) / delta)
+            return 60 * ((g - b) / delta) % 360
+
+        for tokens, label in (
+            (dict(re.findall(r"(--[a-z0-9-]+):([^;]+);", re.search(r":root\{([^}]*)\}", self.css).group(1))), "라이트"),
+            (dict(re.findall(r"(--[a-z0-9-]+):([^;]+);",
+                             re.search(r':root\[data-theme="dark"\]\{([^}]*)\}', self.css).group(1))), "다크"),
+        ):
+            for name in ("--glow-1", "--glow-2", "--glow-3"):
+                measured = hue(tokens[name])
+                self.assertTrue(210 <= measured <= 230,
+                                "%s %s 색상이 블루 한 가족을 벗어났다: %.1f" % (label, name, measured))
+
+    def test_no_blue_filled_button_and_no_old_blue_accent(self):
+        for gone in ("#3182F6", "#1B64DA", "#5C9CF9", "#7DB1FF", "#2562B9",
+                     "rgba(49,130,246", "rgba(92,156,249"):
+            self.assertNotIn(gone, self.text, "1회차 블루 accent 가 남았다: %s" % gone)
+        primary = re.search(r"\.btn\.primary\s*\{([^}]*)\}", self.css)
+        self.assertIsNotNone(primary, ".btn.primary rule not found")
+        body = primary.group(1).replace(" ", "")
+        self.assertIn("linear-gradient(150deg,var(--pri-hi),var(--pri-lo))", body)
+        self.assertNotIn("--accent-fill", body, "주 버튼은 블루가 아니라 그래파이트 유리다")
+        self.assertIn("color:var(--on-pri)", body)
+
+    def test_links_are_underlined(self):
+        link = re.search(r"\n\s*a \{([^}]*)\}", self.css)
+        self.assertIsNotNone(link, "a rule not found")
+        self.assertIn("text-decoration: underline", link.group(1))
+        self.assertNotIn("text-decoration: none", link.group(1))
+
+    def test_keyboard_handler_reads_event_code_and_skips_composition(self):
+        start = self.text.rindex('document.addEventListener("keydown", function (event) {')
+        handler = self.text[start:]
+        self.assertIn("event.isComposing", handler)
+        self.assertLess(handler.index("event.isComposing"), handler.index('event.code === "KeyK"'))
+        self.assertIn("event.metaKey || event.ctrlKey", handler)
+        self.assertIn('event.code === "KeyT"', handler)
+        self.assertIn('var LETTERS = "dslahruiwocmvxypqzb".split("");', self.text)
+        self.assertIn("unitIndexOfPart(parts[letterIndex])", handler)
+        self.assertIn("opacity: .35", self.css)
+
+    def test_no_anywhere_on_body_headings_paragraphs_or_table_cells(self):
+        banned = {"body", "h1", "h2", "h3", "h4", "p", "td", "th"}
+        tag_re = re.compile(r"(?:^|[\s>+~])([a-zA-Z][a-zA-Z0-9-]*)(?=[.#\[:>\s+~)]|$)")
+        for selector, body in self.rules():
+            tags = {name.lower() for name in tag_re.findall(selector)}
+            if tags & banned:
+                self.assertNotIn("overflow-wrap: anywhere", body,
+                                 "W1: %s 에 anywhere 가 남았다" % selector)
+        body_rule = [body for selector, body in self.rules() if selector.strip() == "body"]
+        self.assertTrue(body_rule, "body rule not found")
+        self.assertIn("word-break: keep-all", body_rule[0])
+        self.assertIn("overflow-wrap: break-word", body_rule[0])
+
+    def test_selection_lifts_without_a_line_and_hover_never_draws_one(self):
+        rules = {selector.strip(): body for selector, body in self.rules()}
+        for selector, body in rules.items():
+            if ":hover" in selector:
+                self.assertNotIn("box-shadow", body, "S14: hover 가 선을 그린다: %s" % selector)
+                self.assertNotIn("outline", body, "S14: hover 가 선을 그린다: %s" % selector)
+                self.assertNotIn("border", body, "S14: hover 가 선을 그린다: %s" % selector)
+        for selector, shadow in (
+            (".card.now", "--now-shadow"),
+            ('.opt:has(input[type="radio"]:checked)', "--sel-shadow"),
+            (".pin-cell.active", "--sel-shadow"),
+        ):
+            self.assertIn(selector, rules, "%s rule not found" % selector)
+            body = rules[selector]
+            self.assertNotIn("outline", body, "S12: %s 에 outline" % selector)
+            self.assertNotIn("1.5px", body, "S12: %s 에 1.5px 선" % selector)
+            self.assertIn(shadow, body, "S12: %s shadow" % selector)
+        self.assertIn("translateY(-2px)", rules['.opt:has(input[type="radio"]:checked)'])
+        self.assertIn("translateY(-2px)", rules[".pin-cell.active"])
+        check_rule = rules[".check"]
+        self.assertIn("width: 22px", check_rule)
+        self.assertIn("background: var(--accent-fill)", check_rule)
+        self.assertIn('.opt:has(input[type="radio"]:checked) .check { display: grid; }', self.css)
+        self.assertIn('class: "check"', self.text)
 
 
 class DevToolsSession:
@@ -917,7 +1177,7 @@ class BrowserScenarioTests(unittest.TestCase):
             time.sleep(0.1)
         self.fail("페이지 상태가 %d초 안에 바뀌지 않았다: %s" % (timeout, expression))
 
-    def open_html(self, page, width=1200, height=900):
+    def open_html(self, page, width=1200, height=900, theme=None, touch=False):
         if not Path(CHROME).exists():
             self.fail("Chrome 이 없어 브라우저 시나리오를 실행할 수 없다: %s" % CHROME)
         port = free_port()
@@ -948,9 +1208,14 @@ class BrowserScenarioTests(unittest.TestCase):
         self.session = DevToolsSession(ws_url)
         self.session.call("Emulation.setDeviceMetricsOverride", width=width, height=height,
                           deviceScaleFactor=1, mobile=width < 1024)
+        if touch:
+            self.session.call("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
+        if theme:
+            self.session.call("Emulation.setEmulatedMedia",
+                              features=[{"name": "prefers-color-scheme", "value": theme}])
         self.wait_for("document.readyState === 'complete' && !!document.getElementById('apq-summary')")
 
-    def open_decider(self, requester_picks, width=1200):
+    def open_decider(self, requester_picks, width=1200, touch=False):
         data = json.loads(EXAMPLE.read_text(encoding="utf-8"))
         data["requester_picks"] = requester_picks
         source = self.tmp / "scenario.json"
@@ -958,7 +1223,24 @@ class BrowserScenarioTests(unittest.TestCase):
         page = self.tmp / "scenario.html"
         proc = run_render("render", str(source), "--out", str(page))
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.open_html(page, width=width)
+        self.open_html(page, width=width, touch=touch)
+
+    def open_key_data(self):
+        data = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+        first = data["decisions"][0]["parts"][0]
+        first["allow_custom"] = True
+        first["options"] = [
+            {"id": chr(ord("a") + index), "label": "선택지 %d" % (index + 1),
+             "effect": "효과 %d" % (index + 1)}
+            for index in range(12)
+        ]
+        data["decisions"][2]["parts"][0]["allow_custom"] = True
+        source = self.tmp / "keys.json"
+        source.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        page = self.tmp / "keys.html"
+        proc = run_render("render", str(source), "--out", str(page))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.open_html(page)
 
     def open_paste(self, width):
         page = self.tmp / "paste.html"
@@ -972,6 +1254,129 @@ class BrowserScenarioTests(unittest.TestCase):
                           "--submit-url", "http://127.0.0.1:8123/tok/submit")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.open_html(page, width=width, height=800)
+
+    def extreme_data(self):
+        data = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+        long_path = "/Users/demo/projects/shop/apps/support/src/knowledge/save-answer-info.ts"
+        encoded_url = ("https://github.com/example/shop/blob/main/docs/"
+                       "%EA%B2%B0%EC%A0%9C-%EC%9E%AC%EC%8B%9C%EB%8F%84-%EA%B8%B0%EC%A4%80.md"
+                       "?focusedCommentId=210815")
+        data["meta"]["title"] = ("결제 실패 뒤 재시도 화면과 알림 문구, 웹과 앱의 순서를 함께 정하는 "
+                                 "아주아주 긴 결정 제목입니다 지금 확인 꼭 부탁드립니다")
+        data["meta"]["intro"] = ["긴 경로 " + long_path + " 와 인코딩된 주소 " + encoded_url + " 를 확인합니다."]
+        data["meta"]["sources"] = [{"label": encoded_url, "url": encoded_url}]
+        base = json.loads(json.dumps(data["decisions"][0]))
+        base["parts"][0]["allow_custom"] = True
+        decisions = []
+        for index in range(13):
+            decision = json.loads(json.dumps(base))
+            decision["id"] = "d%d" % (index + 1)
+            decision["title"] = "결정 %d: %s" % (index + 1, decision["title"])
+            for part_index, part in enumerate(decision["parts"]):
+                part["id"] = decision["id"] if part_index == 0 else decision["id"] + "r"
+            decision["background"] = [
+                "색 값 여덟 개: #0E7C9A #3A0F5E #8A1F7A #242933 #4C6A88 #2E3440 #5E81AC #07000F"]
+            decision["copy_blocks"] = [{"label": "긴 경로와 인코딩된 주소",
+                                        "text": long_path + "\n" + encoded_url}]
+            decisions.append(decision)
+        data["decisions"] = decisions
+        picks = {}
+        for decision in decisions:
+            for part in decision["parts"]:
+                picks[part["id"]] = {"c": "a"}
+        picks[decisions[0]["parts"][0]["id"]] = {"c": "x", "x": "직접 입력 " + encoded_url}
+        data["requester_picks"] = picks
+        data["requester_memos"] = {decisions[0]["id"]: "요청자 메모 " + long_path}
+        return data
+
+    def open_extreme(self, width, height, theme):
+        source = self.tmp / "extreme.json"
+        if not source.exists():
+            source.write_text(json.dumps(self.extreme_data(), ensure_ascii=False), encoding="utf-8")
+        page = self.tmp / "extreme.html"
+        if not page.exists():
+            proc = run_render("render", str(source), "--out", str(page))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.open_html(page, width=width, height=height, theme=theme)
+
+    def prepare_contrast_page(self, width, height, theme):
+        data = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+        data["requester_picks"] = {"d1": {"c": "a"}, "d2": {"c": "x", "x": "2026-10-14 출시"},
+                                   "d3": {"c": "a"}, "d3r": {"c": "b"}}
+        data["requester_memos"] = {"d1": "요청자 메모입니다"}
+        source = self.tmp / "contrast.json"
+        source.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        page = self.tmp / "contrast.html"
+        proc = run_render("render", str(source), "--out", str(page))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.open_html(page, width=width, height=height, theme=theme)
+        self.js("""
+          (function () {
+            document.querySelectorAll("details").forEach(function (node) { node.open = true; });
+            var probe = document.createElement("span");
+            probe.id = "contrast-probe";
+            probe.textContent = "경고 문구입니다";
+            probe.style.cssText = "display:block;color:var(--req);font-size:15px;line-height:22.5px;margin-top:8px";
+            document.querySelector(".htext").appendChild(probe);
+            var hide = document.createElement("style");
+            hide.textContent = ".topbar,.actionbar,.theme,.mobilebar,.ic,.key,.check,.badge,.cmark,.dot{visibility:hidden!important}";
+            document.head.appendChild(hide);
+            return true;
+          })()
+        """)
+        self.js(PIXEL_CONTRAST_JS)
+
+    def worst_contrast(self, selector, limit=2):
+        count = self.js("document.querySelectorAll(%s).length" % json.dumps(selector))
+        worst = 99.0
+        for index in range(min(count, limit)):
+            scrolled = self.js("""
+              (function (sel, i) {
+                var el = document.querySelectorAll(sel)[i];
+                var rect = el.getBoundingClientRect();
+                if (rect.width < 4) return false;
+                window.scrollBy(0, rect.top + rect.height / 2 - window.innerHeight * 0.28);
+                return true;
+              })(%s, %d)
+            """ % (json.dumps(selector), index))
+            if not scrolled:
+                continue
+            time.sleep(0.05)
+            color = self.js("getComputedStyle(document.querySelectorAll(%s)[%d]).color"
+                            % (json.dumps(selector), index))
+            rect = self.js("""
+              (function (sel, i) {
+                var rect = document.querySelectorAll(sel)[i].getBoundingClientRect();
+                return {x: Math.max(0, rect.left), y: Math.max(0, rect.top),
+                        w: Math.min(rect.width, 400, window.innerWidth),
+                        h: Math.min(rect.height, 60, window.innerHeight)};
+              })(%s, %d)
+            """ % (json.dumps(selector), index))
+            if rect["w"] < 4 or rect["h"] < 2:
+                continue
+            self.js("""
+              (function (sel, i) {
+                var el = document.querySelectorAll(sel)[i];
+                el.style.color = "transparent";
+                el.querySelectorAll("*").forEach(function (node) { node.style.color = "transparent"; });
+              })(%s, %d)
+            """ % (json.dumps(selector), index))
+            time.sleep(0.03)
+            shot = self.session.call("Page.captureScreenshot", format="png")["data"]
+            rgb = [float(n) for n in re.findall(r"[0-9.]+", color)[:3]]
+            value = self.js("window.__worstContrast(%s, %d, %d, %d, %d, %s)" % (
+                json.dumps(shot), int(rect["x"]), int(rect["y"]),
+                int(rect["w"]), int(rect["h"]), json.dumps(rgb)))
+            self.js("""
+              (function (sel, i) {
+                var el = document.querySelectorAll(sel)[i];
+                el.style.color = "";
+                el.querySelectorAll("*").forEach(function (node) { node.style.color = ""; });
+              })(%s, %d)
+            """ % (json.dumps(selector), index))
+            if value is not None:
+                worst = min(worst, value)
+        return worst
 
     def code_line(self):
         return self.js("document.getElementById('apq-summary').textContent.split('\\n').pop()")
@@ -1172,6 +1577,86 @@ class BrowserScenarioTests(unittest.TestCase):
         self.assertEqual(self.js(
             "getComputedStyle(document.querySelector('.mobilebar .mbar-primary')).display"), "none")
 
+    def test_theme_button_and_t_key_pin_the_choice(self):
+        self.open_paste(1200)
+        self.assertEqual(self.js("document.documentElement.dataset.theme || ''"), "")
+        self.assertEqual(self.js("document.querySelector('.topbar .theme').getAttribute('aria-label')"), "다크 모드로")
+        self.js("document.querySelector('.topbar .theme').click()")
+        self.wait_for("document.documentElement.dataset.theme === 'dark'")
+        self.assertEqual(self.js("document.querySelector('.topbar .theme').getAttribute('aria-label')"), "라이트 모드로")
+        self.assertEqual(self.js("localStorage.getItem('html-theme')"), "dark")
+        self.key("KeyT", "t")
+        self.wait_for("document.documentElement.dataset.theme === 'light'")
+        self.assertEqual(self.js("document.querySelector('.topbar .theme').getAttribute('aria-label')"), "다크 모드로")
+        self.assertEqual(self.js("localStorage.getItem('html-theme')"), "light")
+
+    def test_no_horizontal_scroll_at_four_widths(self):
+        measured = {}
+        for width in (375, 768, 1023, 1440):
+            self.stop_browser()
+            self.open_paste(width)
+            scroll_width = self.js("document.documentElement.scrollWidth")
+            inner_width = self.js("window.innerWidth")
+            measured[width] = (scroll_width, inner_width)
+            self.assertLessEqual(scroll_width, inner_width, "%dpx 폭에서 가로 넘침 %r" % (width, measured))
+        self.assertEqual(sorted(measured), [375, 768, 1023, 1440])
+
+    def test_part_letters_move_within_a_multi_part_decision(self):
+        self.open_decider({"d1": {"c": "a"}, "d2": {"c": "a"}, "d3": {"c": "a"}, "d3r": {"c": "b"}})
+        self.assertEqual(self.js("document.querySelector('#apq-part-d3 .part-label .key').textContent"), "d")
+        self.assertEqual(self.js("document.querySelector('#apq-part-d3r .part-label .key').textContent"), "s")
+        self.key("KeyK", "k")
+        self.key("KeyK", "k")
+        self.key("KeyS", "s")
+        self.key("Digit1", "1")
+        self.assertTrue(self.code_line().endswith("|d3r=a"), self.code_line())
+
+    def test_e_chooses_the_custom_field_on_a_single_part_card(self):
+        self.open_key_data()
+        self.key("KeyK", "k")
+        self.key("KeyE", "e")
+        self.assertTrue(self.js("document.querySelector('#apq-part-d2 input[value=\"x\"]').checked"))
+        self.assertTrue(self.code_line().endswith("|d2=x"), self.code_line())
+        self.assertEqual(self.js("document.activeElement.className"), "custom-input")
+
+    def test_digits_pick_options_and_n_jumps_to_the_note(self):
+        self.open_key_data()
+        self.key("KeyK", "k")
+        self.key("Digit2", "2")
+        self.assertTrue(self.code_line().endswith("|d2=b"), self.code_line())
+        self.key("KeyN", "n")
+        self.assertEqual(self.js("document.activeElement.id"), "apq-note")
+
+    def test_zero_and_first_letter_pick_options_past_nine(self):
+        self.open_key_data()
+        caps = self.js(
+            "Array.from(document.querySelectorAll('#apq-part-d1 .opt .key'))"
+            ".slice(9, 11).map(function (node) { return node.textContent; })")
+        self.assertEqual(caps, ["0", "d"])
+        self.key("Digit0", "0")
+        self.assertTrue(self.code_line().endswith("|d1=j"), self.code_line())
+        self.key("KeyD", "d")
+        self.assertTrue(self.code_line().endswith("|d1=k"), self.code_line())
+
+    def test_letters_choose_the_sub_menu_while_e_stays_custom(self):
+        self.open_key_data()
+        self.key("KeyK", "k")
+        self.key("KeyK", "k")
+        self.key("KeyS", "s")
+        self.key("Digit1", "1")
+        self.assertTrue(self.code_line().endswith("|d3r=a"), self.code_line())
+        self.key("KeyD", "d")
+        self.key("KeyE", "e")
+        self.assertTrue(self.js("document.querySelector('#apq-part-d3 input[value=\"x\"]').checked"))
+        self.assertIn("|d3=x", self.code_line())
+
+    def test_1023_hides_the_bottom_bar_and_keeps_the_top_bar_sticky(self):
+        self.open_paste(1023)
+        self.assertEqual(self.js("getComputedStyle(document.querySelector('.actionbar')).display"), "none")
+        self.assertEqual(self.js("getComputedStyle(document.querySelector('.topbar')).position"), "sticky")
+        self.assertGreater(self.js("document.querySelector('.mobilebar .mbar-primary').offsetHeight"), 0)
+        self.assertTrue(self.js("!!document.querySelector('.mobilebar').closest('.topbar')"))
+
     def test_copy_top_label_follows_the_bottom_label(self):
         self.open_paste(360)
         self.js("""
@@ -1194,6 +1679,274 @@ class BrowserScenarioTests(unittest.TestCase):
             "document.querySelector('.mobilebar .mbar-primary').textContent"), "다시 복사")
         self.assertEqual(self.js(
             "document.querySelector('.actionbar .ab-right .btn.primary').firstChild.nodeValue"), "다시 복사")
+
+
+    def test_extreme_content_keeps_to_the_viewport(self):
+        measured = {}
+        for width in (375, 768, 1023, 1440):
+            for theme in ("light", "dark"):
+                self.stop_browser()
+                self.open_extreme(width, height=1000 if width >= 1024 else 900, theme=theme)
+                scroll_width = self.js("document.documentElement.scrollWidth")
+                inner_width = self.js("window.innerWidth")
+                measured[(width, theme)] = (scroll_width, inner_width)
+                self.assertLessEqual(scroll_width, inner_width,
+                                     "%dpx %s 폭에서 가로 넘침 %r" % (width, theme, measured))
+                self.assertGreater(self.js("document.querySelector('h1.title').textContent.length"), 60)
+                # 이 템플릿에는 표 렌더러가 없어 W3 의 첫 열 시험 대상이 없다
+                self.assertEqual(self.js("document.querySelectorAll('table').length"), 0)
+        self.assertEqual(sorted(measured), [(375, "dark"), (375, "light"), (768, "dark"),
+                                            (768, "light"), (1023, "dark"), (1023, "light"),
+                                            (1440, "dark"), (1440, "light")])
+
+    def test_pixel_contrast_over_the_strongest_glow(self):
+        for width in (375, 1440):
+            for theme in ("light", "dark"):
+                self.stop_browser()
+                self.prepare_contrast_page(width, height=812 if width == 375 else 1000, theme=theme)
+                body = self.worst_contrast(".cquestion, .oeffect, .bgpanel p, .rationale p, .reqmemo p", 3)
+                muted = self.worst_contrast(".cnum, .src, .part-label, .anote, .foot-note", 3)
+                ink = self.worst_contrast(".ctitle, .otitle", 2)
+                warn = self.worst_contrast("#contrast-probe", 1)
+                self.assertGreaterEqual(body, 4.5, "%dpx %s 본문 대비 %.2f" % (width, theme, body))
+                self.assertGreaterEqual(muted, 3.0, "%dpx %s 보조 대비 %.2f" % (width, theme, muted))
+                self.assertGreaterEqual(ink, 4.5, "%dpx %s 제목 대비 %.2f" % (width, theme, ink))
+                self.assertGreaterEqual(warn, 4.5, "%dpx %s 경고 대비 %.2f" % (width, theme, warn))
+
+    def test_sibling_pressables_keep_their_gaps(self):
+        self.open_decider({"d1": {"c": "a"}, "d2": {"c": "a"}, "d3": {"c": "a"}, "d3r": {"c": "b"}})
+        measured = self.js("""
+          (function () {
+            function distances(selector, horizontal) {
+              var nodes = document.querySelectorAll(selector);
+              var gaps = [];
+              for (var i = 1; i < nodes.length; i++) {
+                var before = nodes[i - 1].getBoundingClientRect();
+                var after = nodes[i].getBoundingClientRect();
+                gaps.push(horizontal ? after.left - before.right : after.top - before.bottom);
+              }
+              return gaps;
+            }
+            return {
+              optGap: parseFloat(getComputedStyle(document.querySelector(".opts")).rowGap),
+              tocGap: parseFloat(getComputedStyle(document.querySelector(".toc")).rowGap),
+              rbtnsGap: parseFloat(getComputedStyle(document.querySelector(".rbtns")).rowGap),
+              actionGap: parseFloat(getComputedStyle(document.querySelector(".ab-right")).columnGap),
+              optDistances: distances("#apq-part-d1 .opt", false),
+              tocDistances: distances(".toc button", false),
+              actionDistances: distances(".ab-right .btn", true)
+            };
+          })()
+        """)
+        self.assertEqual(measured["optGap"], 12, "P2 선택지는 12")
+        self.assertEqual(measured["tocGap"], 8, "P1 레일 항목은 8")
+        self.assertEqual(measured["rbtnsGap"], 8)
+        self.assertEqual(measured["actionGap"], 8)
+        for key in ("optDistances", "tocDistances", "actionDistances"):
+            for gap in measured[key]:
+                self.assertGreaterEqual(gap, 7.5, "P8: %s 간격 %.1f" % (key, gap))
+        self.stop_browser()
+        self.open_decider({"d1": {"c": "a"}, "d2": {"c": "a"}, "d3": {"c": "a"}, "d3r": {"c": "b"}},
+                          width=1023)
+        mobile = self.js("""
+          (function () {
+            var nodes = document.querySelectorAll(".toc button");
+            var gaps = [];
+            for (var i = 1; i < nodes.length; i++) {
+              gaps.push(nodes[i].getBoundingClientRect().left - nodes[i - 1].getBoundingClientRect().right);
+            }
+            return {gap: parseFloat(getComputedStyle(document.querySelector(".toc")).columnGap), distances: gaps};
+          })()
+        """)
+        self.assertEqual(mobile["gap"], 8, "P1 가로 목록도 8")
+        for gap in mobile["distances"]:
+            self.assertGreaterEqual(gap, 7.5, "P8: 가로 목록 간격 %.1f" % gap)
+
+    def test_picked_option_and_current_card_carry_no_line(self):
+        self.open_decider({"d1": {"c": "a"}, "d2": {"c": "a"}, "d3": {"c": "a"}, "d3r": {"c": "b"}})
+        self.pick("apq-d1-a")
+        time.sleep(0.25)
+        styles = self.js("""
+          (function () {
+            var picked = document.querySelector('#apq-part-d1 .opt:has(input:checked)');
+            var card = document.querySelector(".card.now");
+            var check = picked.querySelector(".check");
+            return {
+              pickedShadow: getComputedStyle(picked).boxShadow,
+              pickedTransform: getComputedStyle(picked).transform,
+              pickedOutline: getComputedStyle(picked).outlineStyle,
+              checkDisplay: getComputedStyle(check).display,
+              checkColor: getComputedStyle(check).backgroundColor,
+              cardShadow: getComputedStyle(card).boxShadow,
+              cardOutline: getComputedStyle(card).outlineStyle,
+              cardBackground: getComputedStyle(card).backgroundImage
+            };
+          })()
+        """)
+        self.assertNotIn("inset 0 0 0 1.5px", styles["pickedShadow"])
+        self.assertNotIn("inset 0 0 0 1px rgb(25, 31, 40)", styles["pickedShadow"])
+        self.assertEqual(styles["pickedTransform"], "matrix(1, 0, 0, 1, 0, -2)")
+        self.assertEqual(styles["pickedOutline"], "none")
+        self.assertEqual(styles["checkDisplay"], "grid")
+        self.assertEqual(styles["checkColor"], "rgb(25, 31, 40)")
+        self.assertNotIn("inset 0 0 0 1.5px", styles["cardShadow"])
+        self.assertNotIn("inset 0 0 0 1px rgb(25, 31, 40)", styles["cardShadow"])
+        self.assertEqual(styles["cardOutline"], "none")
+        self.assertIn("rgba(255, 255, 255, 0.82)", styles["cardBackground"])
+
+    def test_below_768_only_the_submit_row_stays_pinned(self):
+        self.open_paste(375)
+        self.js("window.scrollTo(0, 500)")
+        time.sleep(0.2)
+        self.assertLessEqual(self.js(
+            "document.querySelector('.topbar h1.title').getBoundingClientRect().bottom"), 0.5)
+        self.assertGreater(self.js("document.querySelector('.mobilebar .mbar-primary').offsetHeight"), 0)
+        self.assertTrue(self.js("parseFloat(getComputedStyle(document.querySelector('.topbar')).top) < 0"))
+        self.stop_browser()
+        self.open_paste(768)
+        self.js("window.scrollTo(0, 500)")
+        time.sleep(0.2)
+        self.assertEqual(self.js("parseFloat(getComputedStyle(document.querySelector('.topbar')).top)"), 0)
+        self.assertGreater(self.js(
+            "document.querySelector('.topbar h1.title').getBoundingClientRect().bottom"), 0)
+
+    def test_touch_targets_are_at_least_44(self):
+        self.open_decider({"d1": {"c": "a"}, "d2": {"c": "a"}, "d3": {"c": "a"}, "d3r": {"c": "b"}},
+                          width=375, touch=True)
+        self.assertTrue(self.js("matchMedia('(hover: none)').matches"),
+                        "(hover: none) 을 흉내 내지 못했다")
+        rows = self.js("""
+          (function () {
+            var rows = [];
+            document.querySelectorAll("button, summary, label.opt, label.filter").forEach(function (node) {
+              var rect = node.getBoundingClientRect();
+              var style = getComputedStyle(node);
+              if (style.display === "none" || style.visibility === "hidden" || !rect.width || !rect.height) return;
+              rows.push({ what: (node.className || node.tagName) + " / " + node.textContent.trim().slice(0, 12),
+                          w: rect.width, h: rect.height });
+            });
+            return rows;
+          })()
+        """)
+        self.assertTrue(rows, "누를 수 있는 요소를 찾지 못했다")
+        for row in rows:
+            self.assertGreaterEqual(row["w"], 44, "L4: 너비가 44 미만이다: %r" % row)
+            self.assertGreaterEqual(row["h"], 44, "L4: 높이가 44 미만이다: %r" % row)
+
+    def test_current_rail_item_takes_the_picked_glass(self):
+        self.open_decider({"d1": {"c": "a"}, "d2": {"c": "a"}, "d3": {"c": "a"}, "d3r": {"c": "b"}})
+
+        def current():
+            return self.js("""
+              (function () {
+                var buttons = [].slice.call(document.querySelectorAll(".toc button"));
+                var cards = [].slice.call(document.querySelectorAll(".card"));
+                var now = document.querySelector(".toc button.now");
+                return {
+                  count: document.querySelectorAll(".toc button.now").length,
+                  railIndex: buttons.map(function (b) { return b.classList.contains("now"); }).indexOf(true),
+                  cardIndex: cards.map(function (c) { return c.classList.contains("now"); }).indexOf(true),
+                  background: now && getComputedStyle(now).backgroundImage,
+                  shadow: now && getComputedStyle(now).boxShadow,
+                  outline: now && getComputedStyle(now).outlineStyle,
+                  weight: now && getComputedStyle(now).fontWeight
+                };
+              })()
+            """)
+
+        first = current()
+        self.assertEqual(first["count"], 1, "S12: 레일의 지금 항목은 하나여야 한다")
+        self.assertEqual(first["railIndex"], first["cardIndex"])
+        self.assertIn("rgba(255, 255, 255, 0.98)", first["background"], "S12: 고른 선택지 유리를 쓴다")
+        self.assertIn("0px 2px 10px", first["shadow"], "S12: 부품 그림자를 쓴다")
+        self.assertEqual(first["outline"], "none", "S12: 선을 그리지 않는다")
+        self.assertEqual(first["weight"], "600")
+        self.key("KeyK", "k")
+        time.sleep(0.15)
+        second = current()
+        self.assertEqual(second["count"], 1)
+        self.assertEqual(second["railIndex"], second["cardIndex"])
+        self.assertEqual(second["railIndex"], 1, "K 로 다음 항목으로 옮겨야 한다")
+
+    def test_status_dots_use_the_shared_dot_tokens(self):
+        self.open_decider({"d1": {"c": "a"}, "d2": {"c": "a"}, "d3": {"c": "a"}, "d3r": {"c": "b"}})
+
+        def dot():
+            return self.js("""
+              (function () {
+                var node = document.querySelector(".toc .dot");
+                return { cls: node.className,
+                         background: getComputedStyle(node).backgroundColor,
+                         shadow: getComputedStyle(node).boxShadow,
+                         after: getComputedStyle(node, "::after").boxShadow };
+              })()
+            """)
+
+        left = dot()
+        self.assertEqual(left["cls"], "dot")
+        self.assertIn("rgb(78, 89, 104)", left["shadow"], "C12: 남은 항목은 --muted 링")
+        self.pick("apq-d1-a")
+        time.sleep(0.1)
+        done = dot()
+        self.assertEqual(done["cls"], "dot done")
+        self.assertEqual(done["background"], "rgb(16, 185, 129)", "C12: 완료 점은 --dot-done")
+        self.pick("apq-d1-b")
+        time.sleep(0.1)
+        stamp = dot()
+        self.assertEqual(stamp["cls"], "dot stamp")
+        self.assertIn("rgb(245, 158, 11)", stamp["shadow"], "C12: 다른 항목은 --dot-now")
+        self.assertIn("rgb(245, 158, 11)", stamp["after"], "C12: 가운데 점도 --dot-now")
+
+    def test_hex_values_render_as_swatch_chips(self):
+        data = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+        data["meta"]["intro"] = ["팔레트 첫 값은 #3C82F0 입니다"]
+        data["decisions"][0]["title"] = "<img src=x onerror=\"document.title='pwned'\"> #0E7C9A"
+        data["decisions"][0]["question"] = "배경 #8A1F7A 을 쓸까요"
+        data["decisions"][0]["background"] = ["값 #242933 확인"]
+        part = data["decisions"][0]["parts"][0]
+        part["options"][0]["label"] = "색 #3A0F5E 으로"
+        part["options"][0]["effect"] = "본문 #4C6A88 적용"
+        part["rationale"] = "대비가 좋은 #07000F"
+        data["requester_memos"] = {"d1": "요청자 메모 #5E81AC"}
+        data["requester_note"] = "전체 메모 #2E3440"
+        data["requester_picks"] = {"d1": {"c": "a"}, "d2": {"c": "a"}, "d3": {"c": "a"}, "d3r": {"c": "b"}}
+        source = self.tmp / "hex.json"
+        source.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        page = self.tmp / "hex.html"
+        proc = run_render("render", str(source), "--out", str(page))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.open_html(page)
+
+        chips = self.js("""
+          (function () {
+            return [].slice.call(document.querySelectorAll("code.hex")).map(function (chip) {
+              return { text: chip.textContent.trim(),
+                       swatch: getComputedStyle(chip.querySelector("i")).backgroundColor,
+                       width: getComputedStyle(chip.querySelector("i")).width,
+                       wrap: getComputedStyle(chip).whiteSpace,
+                       children: chip.children.length };
+            });
+          })()
+        """)
+        texts = sorted(chip["text"] for chip in chips)
+        self.assertEqual(texts, sorted([
+            "#3C82F0", "#0E7C9A", "#8A1F7A", "#242933", "#3A0F5E",
+            "#4C6A88", "#07000F", "#5E81AC", "#2E3440",
+        ]), "D3: hex 값마다 칩이 하나씩 붙는다")
+        for chip in chips:
+            self.assertEqual(chip["children"], 1, "D3: 칩에는 견본 하나만 둔다")
+            self.assertEqual(chip["width"], "12px", "D3: 견본은 12px")
+            self.assertEqual(chip["wrap"], "nowrap", "D3: 칩은 줄바꿈하지 않는다")
+        swatches = {chip["text"]: chip["swatch"] for chip in chips}
+        self.assertEqual(swatches["#0E7C9A"], "rgb(14, 124, 154)")
+        self.assertEqual(swatches["#07000F"], "rgb(7, 0, 15)")
+
+        # 텍스트로 들어온 태그는 그대로 글자로 남고 요소가 되지 않는다
+        self.assertEqual(self.js("document.querySelectorAll('img').length"), 0)
+        self.assertNotEqual(self.js("document.title"), "pwned")
+        self.assertTrue(self.js(
+            "document.querySelector('.ctitle').textContent.indexOf('<img src=x') === 0"),
+            "hex 가 아닌 글자는 그대로 남는다")
 
 
 class ApplyTests(unittest.TestCase):

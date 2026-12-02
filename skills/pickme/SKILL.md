@@ -92,6 +92,19 @@ operations impact.
 
 Leave out anything already decided. A page with three real decisions beats one with twelve.
 
+**Writing the page text.** These rules apply to every title, question, background paragraph,
+option, and copy block you write for the page:
+
+- R1 A table's first column holds the meaning, not a document code. A code goes in the last
+  column if it is needed at all.
+- R2 Never list more than 4 color values in one cell. Put many colors on their own line.
+- R3 Show a file name only; the full path goes in a code block or a details box.
+- R4 Link text says what it is (「DEMO-17 리뷰 댓글」). No bare URLs in body text; a source's
+  `label` is its link text and its `url` is used only as the href.
+- R5 Tables: 4 columns or fewer, 60 characters or fewer per cell. Split the table or use a list
+  beyond that.
+- R6 No emoji and no symbol icons (✓ ✕ ⚠ ⏳) in text. Say the state in words instead.
+
 ## 2. Write data
 
 Write `~/.pickme/<name>/decisions.json`, with `<name>` lowercase letters, digits and
