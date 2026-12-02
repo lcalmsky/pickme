@@ -102,10 +102,10 @@ cp -r pickme/skills/pickme ~/.claude/skills/
 
 ### Install from Orca
 
-With [Orca](https://onorca.dev), open the [share link](https://share.orca.dev/skills/share/79569487b91c4eb7845ccd5241c46ebd) and press `Open in Orca`. Orca shows the files it contains and lets you pick where to install them.
+With [Orca](https://onorca.dev), open the [share link](https://share.orca.dev/skills/share/a814d2fee8ed4580a533e8543cb5e1a7) and press `Open in Orca`. Orca shows the files it contains and lets you pick where to install them.
 
 > [!NOTE]
-> An Orca share link keeps the files it was published with, so it cannot be changed. The current link carries v0.3.0 and later releases are not in it. Install the latest with the plugin or skill folder way.
+> An Orca share link keeps the files it was published with, so it cannot be changed. The current link carries v0.4.0 and later releases are not in it. Install the latest with the plugin or skill folder way.
 
 ## Usage
 

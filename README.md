@@ -102,10 +102,10 @@ cp -r pickme/skills/pickme ~/.claude/skills/
 
 ### Orca 에서 설치
 
-[Orca](https://onorca.dev) 를 사용한다면 [공유 링크](https://share.orca.dev/skills/share/79569487b91c4eb7845ccd5241c46ebd) 를 열고 `Open in Orca` 를 누릅니다. Orca 에서 포함된 파일을 확인한 뒤 설치 위치를 고를 수 있습니다.
+[Orca](https://onorca.dev) 를 사용한다면 [공유 링크](https://share.orca.dev/skills/share/a814d2fee8ed4580a533e8543cb5e1a7) 를 열고 `Open in Orca` 를 누릅니다. Orca 에서 포함된 파일을 확인한 뒤 설치 위치를 고를 수 있습니다.
 
 > [!NOTE]
-> Orca 공유 링크는 게시할 때 올린 파일을 바꿀 수 없는 묶음으로 보관합니다. 지금 링크에는 v0.3.0 이 들어 있고, 그 뒤의 릴리즈는 반영되지 않습니다. 최신 버전은 플러그인이나 스킬 폴더 방식으로 설치합니다.
+> Orca 공유 링크는 게시할 때 올린 파일을 바꿀 수 없는 묶음으로 보관합니다. 지금 링크에는 v0.4.0 이 들어 있고, 그 뒤의 릴리즈는 반영되지 않습니다. 최신 버전은 플러그인이나 스킬 폴더 방식으로 설치합니다.
 
 ## 사용법
 
